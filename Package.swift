@@ -23,7 +23,7 @@ import PackageDescription
 let package = Package(
     name: "SwiftARDOP",
     platforms: [
-        .macOS(.v15)
+        .macOS(.v14)
     ],
     products: [
         .library(
@@ -57,7 +57,7 @@ let package = Package(
 
         .testTarget(
             name: "ARDOPCoreTests",
-            dependencies: ["ARDOPCore"],
+            dependencies: ["ARDOPCore", "ARDOP", "ARDOPAudio"],
             path: "Tests/ARDOPCoreTests",
             resources: [.copy("Vectors")]
         ),

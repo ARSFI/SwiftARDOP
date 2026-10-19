@@ -4,10 +4,11 @@
 source in `ARDOP_Win/` (VB.NET, Phil Sherrod).  Local clone:
 `~/Developer/Winlink/ARDOP`.
 
-**Last synced upstream commit:** `c603e1ae859e7f115c8fe55813c17e7e0ba484a0`
-(2026-10-15, ARDOP 1.0.3.0, "Improve ARDOP multipath performance and
-high-latitude recovery").  Keep `ARDOP.upstreamCommit` in
-`Sources/ARDOP/ARDOP.swift` in step with this line.
+**Classic shipping baseline:** `5d8cfeb` (ARDOP 1.0.2.8).  The current
+`main` commit `c603e1ae859e7f115c8fe55813c17e7e0ba484a0` includes experimental
+negotiated OFDM/LDPC and high-latitude work; it is tracked for Phase 2 but is
+not a porting source until it ships in Winlink Express. Keep
+`ARDOP.upstreamCommit` in `Sources/ARDOP/ARDOP.swift` in step with this line.
 
 ## Sync procedure
 
@@ -39,16 +40,16 @@ high-latitude recovery").  Keep `ARDOP.upstreamCommit` in
 
 | ARDOP_Win file | Lines (c603e1a) | Swift target | Phase | Status | Synced at | Notes |
 |---|---:|---|---|---|---|---|
-| `FrameInfo.vb` | 847 | ARDOPCore | 1 | Not started | — | Frame type table, names, sizes |
-| `EncodeModulate.vb` | 1834 | ARDOPCore | 1 | Not started | — | `intAmp = 26000` full-scale templates |
-| `DemodulateDecode12K.vb` | 4031 | ARDOPCore | 1 | Not started | — | Largest file; OFDM branches are Phase 2 |
-| `ReedSoloman8.vb` | 903 | ARDOPCore | 1 | Not started | — | Keep the Simon Rockliff notice |
+| `FrameInfo.vb` | 847 | ARDOPCore | 1 | In progress | `5d8cfeb` | Classic frame catalogue, ARQ ladders, timing, and type parity ported in `FrameCatalog.swift`; experimental negotiated modes excluded. |
+| `EncodeModulate.vb` | 1834 | ARDOPCore | 1 | In progress | `5d8cfeb` | Classic header, per-carrier block construction, CRC, RS encoding, and unfiltered 4FSK frame-ID waveform ported in `FrameEncoder.swift` and `FSKFrameIdentifierModulator.swift`; payload modulation and transmit filtering remain. |
+| `DemodulateDecode12K.vb` | 4031 | ARDOPCore | 1 | In progress | `5d8cfeb` | Synchronized one-carrier 50/100-baud 4FSK header/payload correlation, encoded-frame block validation, CRC checking, and payload reassembly ported; multi-carrier demodulation, signal acquisition, and RS correction remain. |
+| `ReedSoloman8.vb` | 903 | ARDOPCore | 1 | In progress | `5d8cfeb` | Systematic shortened RS(255, k) encoder and clean-codeword receive validation ported in `ReedSolomon.swift`; correction remains to be validated against captured vectors. Simon Rockliff notice retained. |
 | `FFT.vb` | 406 | ARDOPCore | 1 | Not started | — | Replace with Accelerate vDSP; keep tests bit-close |
 | `AudioResampler.vb` | 102 | ARDOPCore | 1 | Not started | — | 48 kHz ↔ 12 kHz filtered conversion |
 | `WaveTools.vb` | — | Tools / tests | 1 | Not started | — | WAV read/write for vectors |
-| `ARDOPprotocol.vb` | 2819 | ARDOPProtocol | 1 (+2) | Not started | — | Classic ARQ first; negotiation hooks Phase 2 |
+| `ARDOPprotocol.vb` | 2819 | ARDOPProtocol | 1 (+2) | In progress | `5d8cfeb` | Actor-owned host-visible classic ARQ state transitions ported in `ARDOPARQSession.swift`; frame exchange, timers, retries, and negotiation remain. |
 | `BusyDetector.vb` | 495 | ARDOPProtocol | 1 | Not started | — | |
-| `Globals.vb` | 789 | split | 1 | Not started | — | Settings → typed config; state → owning types |
+| `Globals.vb` | 789 | split | 1 | In progress | `5d8cfeb` | Frame-type-aware CRC-16 and callsign session-ID CRC-8 ported in `CRC16.swift` and `CRC8.swift`; settings and shared state remain to be split into owning types. |
 | `HostInterfaceNoIPWorks.vb` | 1582 | ARDOP | 1 | Not started | — | Behaviour only (command semantics, events); no TCP |
 | `WasapiAudio.vb`, `WasapiNative.vb`, `DirectSoundAudio.vb`, `PortAudioVB.vb` | 600 / 507 / 333 / — | ARDOPAudio | 1 | Replace | — | CoreAudio, device by UID |
 | `Negotiation.vb` | 640 | ARDOPProtocol | 2 | Waiting for freeze | — | |
