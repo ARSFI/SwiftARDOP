@@ -1,0 +1,39 @@
+# macOS
+.DS_Store
+
+# Swift Package Manager — unanchored so nested SwiftPM projects
+# (Tools/SwiftARDOPTools, future examples) don't leak build artifacts.
+.build/
+Packages/
+Package.resolved
+.swiftpm/configuration/registries.json
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+
+# Local DocC build output (CI also writes here; outside CI it's churn)
+docs-build/
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcworkspace
+!Package.swift.xcworkspace
+
+# Credentials
+.netrc
+
+# PDFs (reports live in ARSFI/ARDOP, not here)
+*.pdf
+
+# Test scripts (ad-hoc; committed scripts live under Scripts/)
+*.sh
+!Scripts/*.sh
+
+# Editor directories
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Development notes (if keeping locally)
+# Documentation/Development/
