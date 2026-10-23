@@ -1,0 +1,144 @@
+//
+//  main.swift
+//  ardop-b2b
+//
+//  Back-to-back interoperability harness.  Reads and writes ARDOP's native
+//  12 kHz, 16-bit mono PCM WAV (the format of ardopcf `-T` captures and of
+//  ARDOP_Win's EncodeModulate.CreateWaveStream).
+//
+//    ardop-b2b decode <in.wav> <sessionHex>
+//    ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
+//
+
+import ARDOP
+import Foundation
+
+enum HarnessError: Error, CustomStringConvertible {
+    case usage
+    case invalidHex(String)
+    case unsupportedWAV(String)
+
+    var description: String {
+        switch self {
+        case .usage:
+            return """
+            usage: ardop-b2b decode <in.wav> <sessionHex>
+                   ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
+            """
+        case .invalidHex(let text): return "invalid hex: \(text)"
+        case .unsupportedWAV(let reason): return "unsupported WAV: \(reason)"
+        }
+    }
+}
+
+// MARK: - WAV
+
+/// Reads a 12 kHz, 16-bit mono PCM WAV, walking chunks rather than assuming a 44-byte header.
+func readWAV(_ path: String) throws -> [Int32] {
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    func u16(_ at: Int) -> Int { Int(data[at]) | Int(data[at + 1]) << 8 }
+    func u32(_ at: Int) -> Int { u16(at) | u16(at + 2) << 16 }
+    guard data.count >= 12, data.prefix(4) == Data("RIFF".utf8), data[8 ..< 12] == Data("WAVE".utf8) else {
+        throw HarnessError.unsupportedWAV("not RIFF/WAVE")
+    }
+    var offset = 12
+    var formatChecked = false
+    while offset + 8 <= data.count {
+        let id = String(decoding: data[offset ..< offset + 4], as: UTF8.self)
+        let size = u32(offset + 4)
+        let body = offset + 8
+        if id == "fmt " {
+            guard u16(body) == 1, u16(body + 2) == 1, u32(body + 4) == 12_000, u16(body + 14) == 16 else {
+                throw HarnessError.unsupportedWAV("need PCM, mono, 12000 Hz, 16-bit")
+            }
+            formatChecked = true
+        } else if id == "data" {
+            guard formatChecked else { throw HarnessError.unsupportedWAV("data before fmt") }
+            let end = min(body + size, data.count)
+            return stride(from: body, to: end - 1, by: 2).map { Int32(Int16(bitPattern: UInt16(u16($0)))) }
+        }
+        offset = body + size + (size & 1)
+    }
+    throw HarnessError.unsupportedWAV("no data chunk")
+}
+
+func writeWAV(_ samples: [Int32], to path: String) throws {
+    var data = Data()
+    func u32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+    func u16(_ value: UInt16) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+    data.append(contentsOf: Array("RIFF".utf8)); u32(UInt32(36 + samples.count * 2))
+    data.append(contentsOf: Array("WAVEfmt ".utf8)); u32(16); u16(1); u16(1); u32(12_000); u32(24_000); u16(2); u16(16)
+    data.append(contentsOf: Array("data".utf8)); u32(UInt32(samples.count * 2))
+    for sample in samples { u16(UInt16(bitPattern: Int16(clamping: sample))) }
+    try data.write(to: URL(fileURLWithPath: path))
+}
+
+// MARK: - Hex
+
+func hexString(_ bytes: [UInt8]) -> String { bytes.map { String(format: "%02X", $0) }.joined() }
+
+func hexBytes(_ text: String) throws -> [UInt8] {
+    let characters = Array(text.utf8)
+    guard characters.count.isMultiple(of: 2) else { throw HarnessError.invalidHex(text) }
+    return try stride(from: 0, to: characters.count, by: 2).map { index in
+        guard let byte = UInt8(String(decoding: characters[index ..< index + 2], as: UTF8.self), radix: 16) else {
+            throw HarnessError.invalidHex(text)
+        }
+        return byte
+    }
+}
+
+func hexByte(_ text: String) throws -> UInt8 {
+    let trimmed = text.hasPrefix("0x") || text.hasPrefix("0X") ? String(text.dropFirst(2)) : text
+    guard let value = UInt8(trimmed, radix: 16) else { throw HarnessError.invalidHex(text) }
+    return value
+}
+
+// MARK: - Commands
+
+func run(_ arguments: [String]) throws {
+    switch (arguments.first, arguments.count) {
+    case ("decode", 3):
+        let samples = try readWAV(arguments[1])
+        let session = try hexByte(arguments[2])
+        let start = Date()
+        guard let match = ARDOPReceiver.firstFSKFrame(in: samples, sessionIdentifier: session) else {
+            print("NO ACQUISITION")
+            return
+        }
+        print(String(format: "acquired type=0x%02X at sample %d", match.frameType, match.sampleOffset))
+        do {
+            if let frame = try ARDOPReceiver.decodeFirstFSKFrame(in: samples, sessionIdentifier: session) {
+                let elapsed = Date().timeIntervalSince(start)
+                print(String(format: "DECODED type=0x%02X payload=%@ (%.2fs)", frame.frameType, hexString(frame.payload), elapsed))
+            } else {
+                print("NO FRAME")
+            }
+        } catch {
+            print("DECODE ERROR: \(error)")
+        }
+
+    case ("encode", 6):
+        let transmission = try ARDOPTransmitter.prepare(
+            frameType: try hexByte(arguments[1]),
+            payload: try hexBytes(arguments[2]),
+            sessionIdentifier: try hexByte(arguments[3]),
+            leaderSymbols: Int(arguments[4]) ?? 12
+        )
+        // Half a second of silence either side so a receiver can settle.
+        let silence = [Int32](repeating: 0, count: 6_000)
+        try writeWAV(silence + transmission.samples + silence, to: arguments[5])
+        let peak = transmission.samples.map { abs($0) }.max() ?? 0
+        print("wrote \(transmission.samples.count) samples filtered=\(transmission.isFiltered) peak=\(peak)")
+
+    default:
+        throw HarnessError.usage
+    }
+}
+
+do {
+    try run(Array(CommandLine.arguments.dropFirst()))
+} catch {
+    FileHandle.standardError.write(Data("\(error)\n".utf8))
+    exit(1)
+}
