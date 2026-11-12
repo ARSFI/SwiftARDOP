@@ -4,11 +4,20 @@
 source in `ARDOP_Win/` (VB.NET, Phil Sherrod).  Local clone:
 `~/Developer/Winlink/ARDOP`.
 
-**Classic shipping baseline:** `5d8cfeb` (ARDOP 1.0.2.8).  The current
-`main` commit `c603e1ae859e7f115c8fe55813c17e7e0ba484a0` includes experimental
-negotiated OFDM/LDPC and high-latitude work; it is tracked for Phase 2 but is
-not a porting source until it ships in Winlink Express. Keep
+**Classic shipping baseline:** `bc11cb3` (ARDOP 1.0.2.9, 2026-07-20), the
+last classic-only release.  Its only DSP change over 1.0.2.8 (`5d8cfeb`) is
+overflow and non-finite guarding in `Compute4FSKSN`.  Keep
 `ARDOP.upstreamCommit` in `Sources/ARDOP/ARDOP.swift` in step with this line.
+
+**Experimental tree:** upstream `main` is at `48f2ae5` (file version 1.0.3.3,
+2026-11-05; last checked 2026-11-11).  Everything after `bc11cb3` is the
+negotiated OFDM/LDPC, guarded-startup, high-latitude and crest-reduction work.
+It is tracked for Phase 2 but is not a porting source until it ships in
+Winlink Express; see "Upstream watch items" below for the parts that touch
+classic behaviour.  Port classic routines from `bc11cb3`
+(`git -C ~/Developer/Winlink/ARDOP archive bc11cb3 ARDOP_Win | tar -x -C /tmp/ardop-1029`),
+not from `main`, because `main` has laboratory changes inside classic
+functions.
 
 ## Sync procedure
 
@@ -40,16 +49,16 @@ not a porting source until it ships in Winlink Express. Keep
 
 | ARDOP_Win file | Lines (c603e1a) | Swift target | Phase | Status | Synced at | Notes |
 |---|---:|---|---|---|---|---|
-| `FrameInfo.vb` | 847 | ARDOPCore | 1 | In progress | `5d8cfeb` | Classic frame catalogue, ARQ ladders, timing, and type parity ported in `FrameCatalog.swift`; experimental negotiated modes excluded. |
-| `EncodeModulate.vb` | 1834 | ARDOPCore | 1 | In progress | `5d8cfeb` | Classic header, per-carrier block construction, CRC, RS encoding, and unfiltered 4FSK frame-ID waveform ported in `FrameEncoder.swift` and `FSKFrameIdentifierModulator.swift`; payload modulation and transmit filtering remain. |
-| `DemodulateDecode12K.vb` | 4031 | ARDOPCore | 1 | In progress | `5d8cfeb` | Synchronized one-carrier 50/100-baud 4FSK header/payload correlation, encoded-frame block validation, CRC checking, and payload reassembly ported; multi-carrier demodulation, signal acquisition, and RS correction remain. |
-| `ReedSoloman8.vb` | 903 | ARDOPCore | 1 | In progress | `5d8cfeb` | Systematic shortened RS(255, k) encoder and clean-codeword receive validation ported in `ReedSolomon.swift`; correction remains to be validated against captured vectors. Simon Rockliff notice retained. |
+| `FrameInfo.vb` | 847 | ARDOPCore | 1 | In progress | `bc11cb3` | Classic frame catalogue, ARQ ladders, timing, and type parity ported in `FrameCatalog.swift`; experimental negotiated modes excluded. |
+| `EncodeModulate.vb` | 1834 | ARDOPCore | 1 | In progress | `bc11cb3` | Classic header, per-carrier block construction, CRC, RS encoding, and unfiltered 4FSK frame-ID waveform ported in `FrameEncoder.swift` and `FSKFrameIdentifierModulator.swift`; payload modulation and transmit filtering remain. |
+| `DemodulateDecode12K.vb` | 4365 (bc11cb3: 3,7xx) | ARDOPCore | 1 | In progress | `bc11cb3` | Ported: Goertzel family (`Goertzel.swift`); `MixNCOFilter`, `FSMixFilter2000Hz`, `InitializeMixedSamples`, `Filter75Hz` (`ReceiveFrontEnd.swift`); `Demod1Car4FSK`, `Demod1Car4FSK600bd`, `Track1Car4FSK*`, `DemodFrameType4FSK`, `Decode1Car4FSKFromTones`, `ComputeDecodeDistance` (`FSKDemodulator.swift`); whole-frame 4FSK decode (`FSKFrameDemodulator.swift`).  VB `CInt` ties-to-even rounding is mirrored wherever upstream stores a Double into an Int32 (`Int32.vb`).  Deliberately not ported, unused upstream at 1.0.2.9: `Filter150Hz`, `LPF2800_12000SR`, `MixNCOFilterPrefilter`, `QuinnSpectralPeakLocator`.  Remaining: leader search, symbol framing, frame sync, minimal-distance frame type, `Compute4FSKSN`, control-frame decoders, memory-ARQ tone averaging, PSK/16QAM. |
+| `ReedSoloman8.vb` | 903 | ARDOPCore | 1 | In progress | `bc11cb3` | Systematic shortened RS(255, k) encoder and clean-codeword receive validation ported in `ReedSolomon.swift`; correction remains to be validated against captured vectors. Simon Rockliff notice retained. |
 | `FFT.vb` | 406 | ARDOPCore | 1 | Not started | — | Replace with Accelerate vDSP; keep tests bit-close |
 | `AudioResampler.vb` | 102 | ARDOPCore | 1 | Not started | — | 48 kHz ↔ 12 kHz filtered conversion |
 | `WaveTools.vb` | — | Tools / tests | 1 | Not started | — | WAV read/write for vectors |
-| `ARDOPprotocol.vb` | 2819 | ARDOPProtocol | 1 (+2) | In progress | `5d8cfeb` | Actor-owned host-visible classic ARQ state transitions ported in `ARDOPARQSession.swift`; frame exchange, timers, retries, and negotiation remain. |
+| `ARDOPprotocol.vb` | 2819 | ARDOPProtocol | 1 (+2) | In progress | `5d8cfeb` | Actor-owned host-visible classic ARQ state transitions ported in `ARDOPARQSession.swift`; frame exchange, timers, retries, and negotiation remain.  1.0.2.9 (`bc11cb3`) adds prompt cancellation of a pending negotiation on host DISCONNECT; port it with the ARQ engine. |
 | `BusyDetector.vb` | 495 | ARDOPProtocol | 1 | Not started | — | |
-| `Globals.vb` | 789 | split | 1 | In progress | `5d8cfeb` | Frame-type-aware CRC-16 and callsign session-ID CRC-8 ported in `CRC16.swift` and `CRC8.swift`; settings and shared state remain to be split into owning types. |
+| `Globals.vb` | 789 | split | 1 | In progress | `bc11cb3` | Frame-type-aware CRC-16 and callsign session-ID CRC-8 ported in `CRC16.swift` and `CRC8.swift`; settings and shared state remain to be split into owning types. |
 | `HostInterfaceNoIPWorks.vb` | 1582 | ARDOP | 1 | Not started | — | Behaviour only (command semantics, events); no TCP |
 | `WasapiAudio.vb`, `WasapiNative.vb`, `DirectSoundAudio.vb`, `PortAudioVB.vb` | 600 / 507 / 333 / — | ARDOPAudio | 1 | Replace | — | CoreAudio, device by UID |
 | `Negotiation.vb` | 640 | ARDOPProtocol | 2 | Waiting for freeze | — | |
@@ -62,3 +71,24 @@ not a porting source until it ships in Winlink Express. Keep
 | `Radio.vb` | 2608 | — | — | Not ported | — | Rig control is SwiftRigControl's job |
 
 Fill in the "—" line counts as each file is opened.
+
+## Upstream watch items
+
+Changes in the experimental tree (after `bc11cb3`) that alter *classic*
+behaviour.  None is in a shipped release; none is ported.  Re-check each when
+a release ships.
+
+| First seen | Where | What | Decision |
+|---|---|---|---|
+| `8190b31` (2026-10-29) | `EncodeModulate.vb` ModPSK/ModQAM/Mod4FSKData/Mod4FSK600BdData | Every classic data frame (0x40–0x7D) is passed through `CrestReduction.Process` after its transmit filter, changing the on-air waveform.  Commented as a "symmetric isolated CFR comparison". | Not ported.  Receiver-agnostic, but it is a transmit waveform change; port only if it ships. |
+| after `c603e1a` | `DemodulateDecode12K.vb` `CorrectRawDataWithRS` | "LAB EXPERIMENT": requires RS parity to verify in addition to the CRC. | Not ported; 1.0.2.9 semantics (RS decode then CRC) are the spec. |
+| after `c603e1a` | `DemodulateDecode12K.vb` Goertzel routines | Loop restructured to drop the per-sample final-step branch. | Mathematically identical; Swift port already has that shape. |
+| `0ae23b8`–`034acdd` | `EncodeModulate.vb` `Encode4FSKIDFrame` | `strGridSquare = "NO-GS"` fallback when the host has not set GRIDSQUARE. | Harmless robustness fix; adopt when the ID frame encoder is ported. |
+| `8190b31` | `BusyDetector.vb` | Rewritten, then restored to the 1.0.2.9 decision thresholds with impulse/ringing qualification added. | Port the 1.0.2.9 file. |
+| `8190b31` | `ARDOP_Win/Documentation/ARDOP TNC Interface Specification.pdf` | Source-reviewed host interface spec (68 commands). | Reference for the `ARDOP` API layer. |
+
+## Sync log
+
+| Date | Upstream `main` | Result |
+|---|---|---|
+| 2026-11-11 | `48f2ae5` (1.0.3.3) | Six new commits since `c603e1a`, all experimental.  Phase 2 freeze criteria unmet: `Negotiation.vb` still headed "Experimental capability handshake", `Permit2400` still env-gated, capability version re-frozen 2026-10-11, commits state field testing continues.  Classic baseline moved to `bc11cb3` (1.0.2.9). |

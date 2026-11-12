@@ -18,5 +18,5 @@
 public enum ARDOP {
     /// ARSFI/ARDOP commit this port is synced to.  Keep in step with
     /// PORTING.md.
-    public static let upstreamCommit = "5d8cfeb"
+    public static let upstreamCommit = "bc11cb3"
 }

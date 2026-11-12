@@ -2,18 +2,17 @@
 //  FSKFrameAcquisition.swift
 //  ARDOPCore
 //
+//  Exhaustive frame-identifier search over a complete capture.  This is a
+//  test and file-harness aid: it finds a session-bound classic data frame
+//  without a leader.  The live receiver acquires frames through the leader
+//  search, symbol framing and frame sync chain instead.
+//
 
 import Foundation
 
-/// Finds classic 4FSK frame identifiers in an already sampled 12 kHz buffer.
-///
-/// This is the protocol-level acquisition boundary: it validates the ARDOP type
-/// parity and session-bound identifier before a frame decoder commits to a data
-/// length. Filtering, leader detection, and carrier-frequency tracking remain
-/// upstream responsibilities of the live audio receive chain.
 public enum ARDOPFSKFrameAcquisition {
     public struct Match: Sendable, Equatable {
-        /// Offset of the first frame-ID sample in the searched buffer.
+        /// Offset of the first frame-ID sample in the raw capture.
         public let sampleOffset: Int
         public let frameType: UInt8
 
@@ -23,64 +22,67 @@ public enum ARDOPFSKFrameAcquisition {
         }
     }
 
-    /// Returns the first valid data-frame identifier in a buffer.
+    /// Returns the first valid data-frame identifier in a raw capture.
     ///
-    /// `sampleStride` may be increased after a synchronizer has established a
-    /// symbol phase. A stride of one is appropriate while acquiring that phase.
-    public static func firstDataFrame(
-        in samples: [Int32],
-        sessionIdentifier: UInt8,
-        sampleStride: Int = 1
-    ) -> Match? {
-        precondition(sampleStride > 0)
-        let identifierLength = 10 * ARDOPFSKFrameIdentifierModulator.symbolSampleCount
-        guard samples.count >= identifierLength else { return nil }
-
-        let finalOffset = samples.count - identifierLength
-        var bestMatch: (match: Match, score: Double)?
-        for offset in stride(from: 0, through: finalOffset, by: sampleStride) {
-            let identifierSamples = Array(samples[offset ..< offset + identifierLength])
-            guard let frameType = try? ARDOPFSKFrameIdentifierDemodulator.decode(
-                identifierSamples,
-                sessionIdentifier: sessionIdentifier
-            ), ARDOPFrameCatalog.isDataFrame(frameType) else {
-                continue
-            }
-            let score = identifierScore(identifierSamples, frameType: frameType, sessionIdentifier: sessionIdentifier)
-            if score > (bestMatch?.score ?? 0) {
-                bestMatch = (Match(sampleOffset: offset, frameType: frameType), score)
-            }
-        }
-        return bestMatch?.match
+    /// `sampleStride` may be increased once a symbol phase is known; one is
+    /// appropriate while acquiring it.
+    public static func firstDataFrame(in samples: [Int32], sessionIdentifier: UInt8, sampleStride: Int = 1) -> Match? {
+        let mixed = ARDOPReceiveFrontEnd.mixedAndFiltered(samples)
+        return bestMatch(inMixed: mixed, sessionIdentifier: sessionIdentifier, sampleStride: sampleStride)?.match
     }
 
-    /// Scores the exact known 10-symbol identifier at a candidate phase. The
-    /// transmitter restarts the oscillator at every symbol boundary, so this
-    /// distinguishes the true boundary from an almost-valid shifted header.
-    private static func identifierScore(_ samples: [Int32], frameType: UInt8, sessionIdentifier: UInt8) -> Double {
-        let bytes = [frameType, frameType ^ sessionIdentifier]
-        let samplesPerSymbol = ARDOPFSKFrameIdentifierModulator.symbolSampleCount
-        var score = 0.0
-        for symbolIndex in 0 ..< 10 {
-            let byteIndex = symbolIndex / 5
-            let positionInByte = symbolIndex % 5
-            let symbol: UInt8
-            if positionInByte < 4 {
-                symbol = (bytes[byteIndex] >> UInt8(2 * (3 - positionInByte))) & 0x03
-            } else {
-                symbol = ARDOPFrameCatalog.typeParity(for: frameType)
-            }
-            let frequency = 1_425.0 + Double(symbol) * 50
-            var inPhase = 0.0
-            var quadrature = 0.0
-            for sampleIndex in 0 ..< samplesPerSymbol {
-                let angle = 2 * .pi * frequency * Double(sampleIndex) / Double(ARDOPFSKFrameIdentifierModulator.sampleRate)
-                let value = Double(samples[symbolIndex * samplesPerSymbol + sampleIndex])
-                inPhase += value * cos(angle)
-                quadrature += value * sin(angle)
-            }
-            score += inPhase * inPhase + quadrature * quadrature
+    /// Finds and demodulates the first complete data frame in a raw capture.
+    /// Returns `nil` when no identifier is found or the frame runs past the end.
+    public static func decodeFirstDataFrame(in samples: [Int32], sessionIdentifier: UInt8, sampleStride: Int = 1) throws -> ARDOPDecodedFrame? {
+        let mixed = ARDOPReceiveFrontEnd.mixedAndFiltered(samples)
+        guard let best = bestMatch(inMixed: mixed, sessionIdentifier: sessionIdentifier, sampleStride: sampleStride) else { return nil }
+        var demodulator = ARDOPFSKDemodulator()
+        do {
+            return try ARDOPFSKFrameDemodulator.decode(mixed: mixed, pointer: best.mixedOffset, frameType: best.match.frameType, sessionIdentifier: sessionIdentifier, demodulator: &demodulator)
+        } catch ARDOPFSKFrameDemodulator.Error.invalidSampleCount {
+            return nil
         }
-        return score
+    }
+
+    private static func bestMatch(inMixed mixed: [Int32], sessionIdentifier: UInt8, sampleStride: Int) -> (match: Match, mixedOffset: Int)? {
+        precondition(sampleStride > 0)
+        let delay = ARDOPMixFilter2000Hz.delay
+        let identifierLength = 10 * ARDOPFSKFrameIdentifierModulator.symbolSampleCount
+        guard mixed.count - delay >= identifierLength else { return nil }
+
+        var best: (match: Match, mixedOffset: Int, score: Int64)?
+        for offset in stride(from: delay, through: mixed.count - identifierLength, by: sampleStride) {
+            // First byte and its parity symbol are enough to reject most offsets cheaply.
+            guard let (frameType, score) = candidate(inMixed: mixed, offset: offset, sessionIdentifier: sessionIdentifier),
+                  ARDOPFrameCatalog.isDataFrame(frameType) else { continue }
+            if score > (best?.score ?? 0) {
+                best = (Match(sampleOffset: offset - delay, frameType: frameType), offset, score)
+            }
+        }
+        return best.map { ($0.match, $0.mixedOffset) }
+    }
+
+    /// Exact decode at one offset; the score is the summed power of the chosen tones,
+    /// which peaks at the true symbol boundary.
+    private static func candidate(inMixed mixed: [Int32], offset: Int, sessionIdentifier: UInt8) -> (UInt8, Int64)? {
+        var symbols: [UInt8] = []
+        var score: Int64 = 0
+        var pointer = offset
+        for symbolIndex in 0 ..< 10 {
+            var tones = [Int32](repeating: 0, count: 4)
+            for tone in 0 ..< 4 {
+                tones[tone] = .vb(ARDOPGoertzel.power(mixed, pointer: pointer, count: 240, bin: Double(1_575 - 50 * tone) / 50))
+            }
+            let symbol = ARDOPFSKDemodulator.symbol(from: tones[...])
+            symbols.append(symbol)
+            score += Int64(tones[Int(symbol)])
+            pointer += 240
+            if symbolIndex == 4 {
+                let frameType = symbols[0 ..< 4].reduce(UInt8.zero) { ($0 << 2) | $1 }
+                guard symbols[4] == ARDOPFrameCatalog.typeParity(for: frameType) else { return nil }
+            }
+        }
+        guard let frameType = try? ARDOPFSKFrameIdentifierDemodulator.frameType(fromSymbols: symbols, sessionIdentifier: sessionIdentifier) else { return nil }
+        return (frameType, score)
     }
 }
