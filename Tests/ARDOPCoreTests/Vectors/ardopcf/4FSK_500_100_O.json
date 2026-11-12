@@ -1,0 +1,11 @@
+{
+  "frameName": "4FSK.500.100.O",
+  "frameType": 75,
+  "sessionIdentifier": 63,
+  "payloadHex": "9E4BBDFDCC15DC67FBA476C65BE3BD51A24BDF9016ABD8D56BC69DE9FDCFF2A79A3BB0D311681C0CC5A26EF5C358F7892BDCFC0EE10220A1A12CD7D8376E97F2",
+  "payloadLength": 64,
+  "sampleRate": 12000,
+  "source": "ardopcf 1.0.4.1.3 (pflarue/ardop 346b0c5 + MacWinlink UID patch), NOSOUND -T, TXFRAME, 240 ms leader",
+  "recorded": "2026-11-11",
+  "notes": "Capture ends at the last data sample; append silence before streaming."
+}

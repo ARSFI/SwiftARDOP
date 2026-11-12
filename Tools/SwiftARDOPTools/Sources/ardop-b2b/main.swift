@@ -7,6 +7,7 @@
 //  ARDOP_Win's EncodeModulate.CreateWaveStream).
 //
 //    ardop-b2b decode <in.wav> <sessionHex>
+//    ardop-b2b stream <in.wav> [sessionHex]
 //    ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
 //
 
@@ -23,6 +24,7 @@ enum HarnessError: Error, CustomStringConvertible {
         case .usage:
             return """
             usage: ardop-b2b decode <in.wav> <sessionHex>
+                   ardop-b2b stream <in.wav> [sessionHex]   (streaming receiver; session => connected)
                    ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
             """
         case .invalidHex(let text): return "invalid hex: \(text)"
@@ -116,6 +118,45 @@ func run(_ arguments: [String]) throws {
             }
         } catch {
             print("DECODE ERROR: \(error)")
+        }
+
+    case ("stream", 2), ("stream", 3):
+        // Feeds the capture to the streaming receiver in 100 ms blocks, the
+        // way a sound-card callback would, and prints every event.
+        // Live audio continues after a frame; a capture may stop at its last
+        // sample, so follow it with a second of silence.
+        let samples = try readWAV(arguments[1]) + [Int32](repeating: 0, count: 12_000)
+        var context = ARDOPFrameReceiver.Context()
+        if arguments.count == 3 { context.sessionMode = .connected(try hexByte(arguments[2])) }
+        var receiver = ARDOPFrameReceiver()
+        let start = Date()
+        var decoded: (UInt8, [UInt8])?
+        var index = 0
+        while index < samples.count {
+            let end = min(index + 1_200, samples.count)
+            for event in receiver.process(Array(samples[index ..< end]), context: context) {
+                switch event {
+                case .leaderDetected(let offset, let sn):
+                    print(String(format: "leader offset=%.1fHz S:N=%ddB at %.2fs", offset, sn, Double(index) / 12_000))
+                case .frameTypeAcquired(let type, let leaderMs):
+                    print(String(format: "type=0x%02X leader=%dms", type, leaderMs))
+                case .frameTypeRejected:
+                    print("frame type rejected")
+                case .frameDecoded(let type, let payload, let quality):
+                    print(String(format: "decoded type=0x%02X quality=%d", type, quality))
+                    decoded = (type, payload)
+                case .frameFailed(let type, let quality):
+                    print(String(format: "FAILED type=0x%02X quality=%d", type, quality))
+                case .frameUnsupported(let type):
+                    print(String(format: "unsupported type=0x%02X", type))
+                }
+            }
+            index = end
+        }
+        if let (type, payload) = decoded {
+            print(String(format: "DECODED type=0x%02X payload=%@ (%.2fs)", type, hexString(payload), Date().timeIntervalSince(start)))
+        } else {
+            print("NO FRAME")
         }
 
     case ("encode", 6):

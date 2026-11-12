@@ -104,7 +104,7 @@ def ardopcf_to_swift(ardopcf, tool, workdir):
     results = []
     for (name, count, payload), wav in zip(sent, wavs):
         expected = payload.replace(" ", "")
-        output = b2b(tool, "decode", wav, f"{FEC_SESSION:02X}")
+        output = b2b(tool, "stream", wav)  # streaming receiver, unconnected (FEC) context
         match = re.search(r"payload=([0-9A-F]*)", output)
         ok = bool(match) and match.group(1) == expected
         results.append((name, int(count), ok, "" if ok else output.strip().splitlines()[-1]))

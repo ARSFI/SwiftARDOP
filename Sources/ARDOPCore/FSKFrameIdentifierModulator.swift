@@ -14,6 +14,14 @@ public enum ARDOPFSKFrameIdentifierModulator {
     public static let sampleRate = 12_000
     public static let amplitude = 26_000.0
 
+    /// One 20 ms symbol of the 50-baud two-tone leader (1475 and 1525 Hz),
+    /// upstream `int50BaudTwoToneLeaderTemplate`.  The receiver's envelope
+    /// correlator matches against this same table.
+    public static let twoToneLeaderTemplate: [Int32] = (0 ..< symbolSampleCount).map { index in
+        let time = Double(index) / Double(sampleRate)
+        return .vb(amplitude * 0.55 * (sin(2 * .pi * 1_475 * time) - sin(2 * .pi * 1_525 * time)))
+    }
+
     /// Encodes the frame type and its session-bound companion into ten 50-baud symbols.
     /// `leaderSymbols` is the number of 20 ms leader/sync symbols to prepend.
     public static func modulate(frameType: UInt8, sessionIdentifier: UInt8, leaderSymbols: Int = 0) -> [Int32] {

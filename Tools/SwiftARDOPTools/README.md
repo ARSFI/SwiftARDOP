@@ -14,9 +14,14 @@ Reads and writes ARDOP's native 12 kHz, 16-bit mono PCM WAV — the format of
 ardopcf `-T` captures and of ARDOP_Win's `EncodeModulate.CreateWaveStream`.
 
 ```bash
-ardop-b2b decode <in.wav> <sessionHex>
+ardop-b2b decode <in.wav> <sessionHex>      # exhaustive frame-ID search (test aid)
+ardop-b2b stream <in.wav> [sessionHex]      # streaming receiver, 100 ms blocks; session => connected
 ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
 ```
+
+`stream` appends a second of silence to the capture, because ardopcf's `-T`
+files end at the last data sample and the receiver, like ARDOP_Win, waits for
+the frame length plus 0.5 % before decoding.
 
 FEC frames use session ID `3F`.  ARDOP's default 240 ms leader is 12 symbols.
 
@@ -28,7 +33,9 @@ MacWinlink (override with `--ardopcf`):
 
 - **ardopcf → SwiftARDOP:** ardopcf runs on its `NOSOUND` dummy device with
   `-T`; the `TXFRAME` host command sends each frame type with full-length
-  random data.  `ardop-b2b decode` must reproduce the payload ardopcf logged.
+  random data.  `ardop-b2b stream` (leader search, symbol framing, frame
+  sync, minimal-distance frame type, decode) must reproduce the payload
+  ardopcf logged.
 - **SwiftARDOP → ardopcf:** `ardop-b2b encode` writes each frame;
   `ardopcf --decodewav` in `PROTOCOLMODE RXO` must decode the same payload.
 
@@ -48,3 +55,11 @@ Not covered yet, because it isn't ported: ARQ exchanges, PSK/16QAM,
 Reed-Solomon correction, streaming acquisition (the receiver currently needs
 the session ID and the whole buffer), and 48 kHz audio input.  ardopcf is the
 interim reference; ARDOP_Win captures remain the spec.
+
+2026-11-11, same ardopcf, against SwiftARDOP with the streaming receiver
+(`ARDOPFrameReceiver`): all ten frame types match both ways.  ardopcf's
+captures are now kept as reference vectors in
+`Tests/ARDOPCoreTests/Vectors/ardopcf/` and decoded by `ReferenceVectorTests`.
+SwiftARDOP reports quality 97–98 for ardopcf's 50/100 baud frames and 76–78
+for its 600 baud frames (which pass through ardopcf's 2000 Hz transmit
+filter).  Still not covered: ARQ exchanges, PSK/16QAM, control frames.

@@ -51,12 +51,12 @@ functions.
 |---|---:|---|---|---|---|---|
 | `FrameInfo.vb` | 847 | ARDOPCore | 1 | In progress | `bc11cb3` | Classic frame catalogue, ARQ ladders, timing, and type parity ported in `FrameCatalog.swift`; experimental negotiated modes excluded. |
 | `EncodeModulate.vb` | 1834 | ARDOPCore | 1 | In progress | `bc11cb3` | Classic header, per-carrier block construction, CRC, RS encoding, and unfiltered 4FSK frame-ID waveform ported in `FrameEncoder.swift` and `FSKFrameIdentifierModulator.swift`; payload modulation and transmit filtering remain. |
-| `DemodulateDecode12K.vb` | 4365 (bc11cb3: 3,7xx) | ARDOPCore | 1 | In progress | `bc11cb3` | Ported: Goertzel family (`Goertzel.swift`); `MixNCOFilter`, `FSMixFilter2000Hz`, `InitializeMixedSamples`, `Filter75Hz` (`ReceiveFrontEnd.swift`); `Demod1Car4FSK`, `Demod1Car4FSK600bd`, `Track1Car4FSK*`, `DemodFrameType4FSK`, `Decode1Car4FSKFromTones`, `ComputeDecodeDistance` (`FSKDemodulator.swift`); whole-frame 4FSK decode (`FSKFrameDemodulator.swift`).  VB `CInt` ties-to-even rounding is mirrored wherever upstream stores a Double into an Int32 (`Int32.vb`).  Deliberately not ported, unused upstream at 1.0.2.9: `Filter150Hz`, `LPF2800_12000SR`, `MixNCOFilterPrefilter`, `QuinnSpectralPeakLocator`.  Remaining: leader search, symbol framing, frame sync, minimal-distance frame type, `Compute4FSKSN`, control-frame decoders, memory-ARQ tone averaging, PSK/16QAM. |
+| `DemodulateDecode12K.vb` | 4365 (bc11cb3: 3,7xx) | ARDOPCore | 1 | In progress | `bc11cb3` | Ported: Goertzel family (`Goertzel.swift`); `MixNCOFilter`, `FSMixFilter2000Hz`, `InitializeMixedSamples`, `Filter75Hz` (`ReceiveFrontEnd.swift`); `Demod1Car4FSK`, `Demod1Car4FSK600bd`, `Track1Car4FSK*`, `DemodFrameType4FSK`, `Decode1Car4FSKFromTones`, `ComputeDecodeDistance` (`FSKDemodulator.swift`); `SearchFor2ToneLeader3`, `SpectralPeakLocator`, `EnvelopeCorrelator`, `Acquire2ToneLeaderSymbolFraming`, `AcquireFrameSyncRSB`, `Acquire4FSKFrameType`/`MinimalDistanceFrameType`, `DecodeACKNAK` and `Main.Update4FSKConstellation`'s quality figure (`LeaderAcquisition.swift`); whole-frame 4FSK decode (`FSKFrameDemodulator.swift`).  VB `CInt` ties-to-even rounding is mirrored wherever upstream stores a Double into an Int32 (`Int32.vb`).  Deliberately not ported, unused upstream at 1.0.2.9: `Filter150Hz`, `LPF2800_12000SR`, `MixNCOFilterPrefilter`, `QuinnSpectralPeakLocator`.  Remaining: `Compute4FSKSN`, control-frame decoders (ConReq, ConAck, ID, Ping, PingAck), memory-ARQ tone averaging in `DemodDecode4FSKData`/`Decode4FSK600bdData`, PSK/16QAM. |
 | `ReedSoloman8.vb` | 903 | ARDOPCore | 1 | In progress | `bc11cb3` | Systematic shortened RS(255, k) encoder and clean-codeword receive validation ported in `ReedSolomon.swift`; correction remains to be validated against captured vectors. Simon Rockliff notice retained. |
 | `FFT.vb` | 406 | ARDOPCore | 1 | Not started | — | Replace with Accelerate vDSP; keep tests bit-close |
 | `AudioResampler.vb` | 102 | ARDOPCore | 1 | Not started | — | 48 kHz ↔ 12 kHz filtered conversion |
 | `WaveTools.vb` | — | Tools / tests | 1 | Not started | — | WAV read/write for vectors |
-| `ARDOPprotocol.vb` | 2819 | ARDOPProtocol | 1 (+2) | In progress | `5d8cfeb` | Actor-owned host-visible classic ARQ state transitions ported in `ARDOPARQSession.swift`; frame exchange, timers, retries, and negotiation remain.  1.0.2.9 (`bc11cb3`) adds prompt cancellation of a pending negotiation on host DISCONNECT; port it with the ARQ engine. |
+| `ARDOPprotocol.vb` | 2819 | ARDOPProtocol | 1 (+2) | In progress | `5d8cfeb` | Actor-owned host-visible classic ARQ state transitions ported in `ARDOPARQSession.swift`; the receive half of `ProcessNewSamples` (sample buffering, the five-state acquisition chain, `DiscardOldSamples`, frame-completion wait) ported as `ARDOPFrameReceiver` in ARDOPCore, with the protocol decisions it embeds (BREAK replies, skipped decodes) left for the ARQ layer via `abandonFrame()`; frame exchange, timers, retries, and negotiation remain.  1.0.2.9 (`bc11cb3`) adds prompt cancellation of a pending negotiation on host DISCONNECT; port it with the ARQ engine. |
 | `BusyDetector.vb` | 495 | ARDOPProtocol | 1 | Not started | — | |
 | `Globals.vb` | 789 | split | 1 | In progress | `bc11cb3` | Frame-type-aware CRC-16 and callsign session-ID CRC-8 ported in `CRC16.swift` and `CRC8.swift`; settings and shared state remain to be split into owning types. |
 | `HostInterfaceNoIPWorks.vb` | 1582 | ARDOP | 1 | Not started | — | Behaviour only (command semantics, events); no TCP |
@@ -71,6 +71,19 @@ functions.
 | `Radio.vb` | 2608 | — | — | Not ported | — | Rig control is SwiftRigControl's job |
 
 Fill in the "—" line counts as each file is opened.
+
+## Deliberate deviations
+
+Receiver-internal choices that differ from ARDOP_Win.  None changes on-air
+bytes, frame selection, timing or host-visible behaviour.
+
+| Where | Deviation | Why |
+|---|---|---|
+| `ARDOPLeaderSearch` | "20 s since the last good frame-type decode" is measured on the 12 kHz sample clock, not the wall clock. | Identical in real time; deterministic in tests. |
+| `ARDOPFrameTypeDecoder` | Non-matching-copy branches compare the two *minimum* distances. | 1.0.2.9 compared against the distance of the last candidate examined (`dblDistance1/2`), a bug upstream fixed on 2026-10-18 ("could prefer a weaker wrong type or reject a strong second copy"). |
+| `ARDOPFSKDemodulator.refine600BaudTiming` | Before a 600 baud frame is demodulated, the data pointer is refined over one symbol period using the first 48 data symbols' tone separation. | ARDOP_Win's envelope correlator peak is broad (0.3 % across ±8 samples) and the 1500 Hz phase check is ambiguous every 4 samples, so leader framing lands up to ±8 samples off.  Harmless at 50/100 baud; at 600 baud (20-sample symbols) it put ardopcf's own captures at the RS limit and one in two long frames failed.  ardopcf addresses the same weakness with a sliding-DFT tracker and has disabled `Track1Car4FSK600bd`.  Upstream's tracker is kept after the refined start. |
+| `ARDOPGoertzel` | Window tables are precomputed for N = 240, 480, 1200. | Upstream rebuilds one cached window on each change of N; no numeric difference. |
+| `ARDOPReceiveFrontEnd.mixedAndFiltered` | One-shot captures are padded with the filter delay plus 0.5 % of their length. | Stand-in for upstream's `SamplesToComplete` allowance in the non-streaming test paths. |
 
 ## Upstream watch items
 

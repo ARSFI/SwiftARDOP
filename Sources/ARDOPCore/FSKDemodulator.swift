@@ -99,7 +99,8 @@ public struct ARDOPFSKDemodulator: Sendable {
         pointer: Int,
         baud: Int,
         centreFrequency: Int,
-        symbolCount: Int
+        symbolCount: Int,
+        tracking: Bool = true
     ) -> Output? {
         let samplesPerSymbol = ARDOPCore.modemSampleRate / baud
         guard symbolCount.isMultiple(of: 4), samples.count - pointer >= samplesPerSymbol * symbolCount else { return nil }
@@ -129,13 +130,54 @@ public struct ARDOPFSKDemodulator: Sendable {
                 symbolHistory600[0] = symbolHistory600[1]
                 symbolHistory600[1] = symbolHistory600[2]
                 symbolHistory600[2] = symbol
-                if symbolHistory600[0] != symbolHistory600[1], symbolHistory600[1] != symbolHistory600[2] {
+                if tracking, symbolHistory600[0] != symbolHistory600[1], symbolHistory600[1] != symbolHistory600[2] {
                     Self.track(samples, pointer: &pointer, samplesPerSymbol: samplesPerSymbol, searchFrequency: Int(searchFrequency), baud: baud, previousSymbol: symbolHistory600[1], step: 1)
                 }
                 pointer += samplesPerSymbol
             }
         }
         return Output(data: data, toneMagnitudes: toneMagnitudes)
+    }
+
+    /// Fine symbol timing for 600 baud frames.  **Deviation from upstream**
+    /// (see PORTING.md): ARDOP_Win's leader framing resolves symbol timing
+    /// only to about ±8 samples, which 50 and 100 baud symbols tolerate but
+    /// 20-sample symbols do not.  This scans one symbol period around
+    /// `pointer` and returns the offset at which the first `symbolCount`
+    /// data symbols show the cleanest tone separation.  ardopcf solves the
+    /// same problem with a sliding-DFT tracker.
+    public static func refine600BaudTiming(
+        _ samples: [Int32],
+        pointer: Int,
+        baud: Int = 600,
+        centreFrequency: Int = 1_500,
+        symbolCount: Int = 48
+    ) -> Int {
+        let samplesPerSymbol = ARDOPCore.modemSampleRate / baud
+        let searchFrequency = Int32.vb(Double(centreFrequency) + 1.5 * Double(baud))
+        var bestOffset = 0
+        var bestScore = -1.0
+        for offset in (-samplesPerSymbol / 2) ..< (samplesPerSymbol - samplesPerSymbol / 2) {
+            let start = pointer + offset
+            guard start >= 0, samples.count - start >= samplesPerSymbol * symbolCount else { continue }
+            var score = 0.0
+            for symbol in 0 ..< symbolCount {
+                var maximum = 0.0
+                var total = 0.0
+                for tone in 0 ..< 4 {
+                    let bin = Double(searchFrequency - Int32(tone * baud)) / Double(baud)
+                    let power = ARDOPGoertzel.power(samples, pointer: start + symbol * samplesPerSymbol, count: samplesPerSymbol, bin: bin)
+                    maximum = max(maximum, power)
+                    total += power
+                }
+                if total > 0 { score += maximum / total }
+            }
+            if score > bestScore {
+                bestScore = score
+                bestOffset = offset
+            }
+        }
+        return bestOffset
     }
 
     /// Upstream `Track1Car4FSK` / `Track1Car4FSK600bd`: compare the previous
