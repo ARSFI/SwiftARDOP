@@ -155,11 +155,28 @@ public struct ARDOPFSKDemodulator: Sendable {
     ) -> Int {
         let samplesPerSymbol = ARDOPCore.modemSampleRate / baud
         let searchFrequency = Int32.vb(Double(centreFrequency) + 1.5 * Double(baud))
-        var bestOffset = 0
-        var bestScore = -1.0
-        for offset in (-samplesPerSymbol / 2) ..< (samplesPerSymbol - samplesPerSymbol / 2) {
-            let start = pointer + offset
-            guard start >= 0, samples.count - start >= samplesPerSymbol * symbolCount else { continue }
+        func totalPower(symbol: Int, start: Int) -> Double {
+            var total = 0.0
+            for tone in 0 ..< 4 {
+                let bin = Double(searchFrequency - Int32(tone * baud)) / Double(baud)
+                total += ARDOPGoertzel.power(samples, pointer: start + symbol * samplesPerSymbol, count: samplesPerSymbol, bin: bin)
+            }
+            return total
+        }
+        // Measure on the first symbols that carry energy, so a faded or
+        // missing opening block (as in a retransmission) does not blind the
+        // estimate.  A symbol counts when it has a tenth of the strongest
+        // symbol power seen in a coarse pass over the available buffer.
+        let availableSymbols = max(0, (samples.count - pointer) / samplesPerSymbol)
+        var strongest = 0.0
+        for symbol in stride(from: 0, to: availableSymbols, by: 16) { strongest = max(strongest, totalPower(symbol: symbol, start: pointer)) }
+        var firstSymbol = 0
+        while firstSymbol + symbolCount <= availableSymbols, totalPower(symbol: firstSymbol, start: pointer) < 0.1 * strongest { firstSymbol += 1 }
+        if firstSymbol + symbolCount > availableSymbols { firstSymbol = 0 }
+
+        func score(at offset: Int) -> Double? {
+            let start = pointer + offset + firstSymbol * samplesPerSymbol
+            guard start >= 0, samples.count - start >= samplesPerSymbol * symbolCount else { return nil }
             var score = 0.0
             for symbol in 0 ..< symbolCount {
                 var maximum = 0.0
@@ -172,8 +189,15 @@ public struct ARDOPFSKDemodulator: Sendable {
                 }
                 if total > 0 { score += maximum / total }
             }
-            if score > bestScore {
-                bestScore = score
+            return score
+        }
+        // The unrefined pointer wins ties, so a silent or missing start (as in
+        // a retransmission whose first block is damaged) leaves timing alone.
+        var bestOffset = 0
+        var bestScore = score(at: 0) ?? 0
+        for offset in (-samplesPerSymbol / 2) ..< (samplesPerSymbol - samplesPerSymbol / 2) where offset != 0 {
+            if let candidate = score(at: offset), candidate > bestScore {
+                bestScore = candidate
                 bestOffset = offset
             }
         }

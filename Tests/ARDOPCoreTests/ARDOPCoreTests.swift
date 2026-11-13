@@ -219,10 +219,10 @@ struct ARDOPCoreTests {
         #expect(samples.count == (10 * 240) + (encoded.count - 2) * 4 * 120)
     }
 
-    @Test("200 Hz FSK filter preserves sample count and clips safely")
+    @Test("200 Hz FSK filter appends the trailer symbol and clips safely")
     func fskTransmitFilter() {
         let output = ARDOPFSKTransmitFilter.filter200Hz(Array(repeating: 40_000, count: 240))
-        #expect(output.count == 240)
+        #expect(output.count == 240 + 120)
         #expect(output.allSatisfy { (-32_700 ... 32_700).contains($0) })
     }
 
@@ -231,7 +231,7 @@ struct ARDOPCoreTests {
         let encoded = try ARDOPFrameEncoder.encode(frameType: 0x48, payload: [0x41], sessionIdentifier: 0x5A)
         let samples = try #require(ARDOPFSKFrameIdentifierModulator.modulateFiltered200Hz(frameType: 0x48, encodedFrame: encoded))
 
-        #expect(samples.count == (10 * 240) + (encoded.count - 2) * 4 * 240)
+        #expect(samples.count == (10 * 240) + (encoded.count - 2) * 4 * 240 + 120)
         #expect(ARDOPFSKFrameIdentifierModulator.modulateFiltered200Hz(frameType: 0x4C, encodedFrame: encoded) == nil)
     }
 
@@ -239,7 +239,7 @@ struct ARDOPCoreTests {
     func filtered500HzFramePath() throws {
         let encoded = try ARDOPFrameEncoder.encode(frameType: 0x4C, payload: [0x41], sessionIdentifier: 0x5A)
         let samples = try #require(ARDOPFSKFrameIdentifierModulator.modulateFiltered500Hz(frameType: 0x4C, encodedFrame: encoded))
-        #expect(samples.count == (10 * 240) + (encoded.count - 2) * 4 * 120)
+        #expect(samples.count == (10 * 240) + (encoded.count - 2) * 4 * 120 + 120)
     }
 
     @Test("Public transmitter prepares a classic filtered ARDOP waveform")
@@ -298,10 +298,10 @@ struct ARDOPCoreTests {
         #expect(decoded == ARDOPDecodedFrame(frameType: 0x7A, payload: payload))
     }
 
-    @Test("600 baud FSK uses twenty samples per payload symbol")
+    @Test("600 baud FSK uses twenty samples per payload symbol and the 2000 Hz filter")
     func sixHundredBaudModulation() throws {
         let transmission = try ARDOPTransmitter.prepare(frameType: 0x7A, payload: [0x41], sessionIdentifier: 0x5A)
-        #expect(transmission.samples.count == (10 * 240) + (transmission.encodedFrame.count - 2) * 4 * 20)
-        #expect(!transmission.isFiltered)
+        #expect(transmission.samples.count == (10 * 240) + (transmission.encodedFrame.count - 2) * 4 * 20 + 120)
+        #expect(transmission.isFiltered)
     }
 }

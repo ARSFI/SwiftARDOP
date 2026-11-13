@@ -41,11 +41,20 @@ public enum ARDOPFrameDecoder {
         for (carrier, block) in blocks.enumerated() {
             let blockLength = block.dataLength + 3 + block.parityLength
             let codeword = Array(encodedFrame[offset ..< offset + blockLength])
-            let decoder = try ARDOPReedSolomonDecoder(corrections: block.parityLength / 2)
-            guard case let .valid(decodedBlock) = decoder.decode(codeword) else {
-                throw Error.requiresCorrection(carrier: carrier)
+            // Upstream CorrectRawDataWithRS accepts a block whose CRC already
+            // passes without consulting the RS parity, then tries correction.
+            let decodedBlock: [UInt8]
+            let uncorrected = Array(codeword.prefix(block.dataLength + 3))
+            if ARDOPCRC16.isValid(uncorrected, frameType: frameType) {
+                decodedBlock = uncorrected
+            } else {
+                let decoder = try ARDOPReedSolomonDecoder(corrections: block.parityLength / 2)
+                guard case let .valid(corrected) = decoder.decode(codeword) else {
+                    throw Error.requiresCorrection(carrier: carrier)
+                }
+                guard ARDOPCRC16.isValid(corrected, frameType: frameType) else { throw Error.invalidCRC(carrier: carrier) }
+                decodedBlock = corrected
             }
-            guard ARDOPCRC16.isValid(decodedBlock, frameType: frameType) else { throw Error.invalidCRC(carrier: carrier) }
             let count = Int(decodedBlock[0])
             guard count <= block.dataLength else { throw Error.invalidByteCount(carrier: carrier) }
             payload.append(contentsOf: decodedBlock[1 ..< 1 + count])

@@ -9,6 +9,10 @@
 //    ardop-b2b decode <in.wav> <sessionHex>
 //    ardop-b2b stream <in.wav> [sessionHex]
 //    ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
+//    ardop-b2b control <kind> <args...> <leaderSymbols> <out.wav>
+//        kinds: conreq <my> <target> <bw e.g. 500M>; ping <my> <target>; id <call> <grid>;
+//               conack <typeHex> <leaderMs> <sessionHex>; pingack <sn> <quality>;
+//               ack <quality> <sessionHex>; nak <quality> <sessionHex>; short <typeHex> <sessionHex>
 //
 
 import ARDOP
@@ -26,6 +30,7 @@ enum HarnessError: Error, CustomStringConvertible {
             usage: ardop-b2b decode <in.wav> <sessionHex>
                    ardop-b2b stream <in.wav> [sessionHex]   (streaming receiver; session => connected)
                    ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
+                   ardop-b2b control <kind> <args...> <leaderSymbols> <out.wav>
             """
         case .invalidHex(let text): return "invalid hex: \(text)"
         case .unsupportedWAV(let reason): return "unsupported WAV: \(reason)"
@@ -149,6 +154,21 @@ func run(_ arguments: [String]) throws {
                     print(String(format: "FAILED type=0x%02X quality=%d", type, quality))
                 case .frameUnsupported(let type):
                     print(String(format: "unsupported type=0x%02X", type))
+                case .connectRequest(let bandwidth, let caller, let target, let quality, let sn):
+                    print("CONREQ \(bandwidth.hertz)\(bandwidth.mode == .maximum ? "M" : "F") \(caller)>\(target) quality=\(quality) S:N=\(sn)")
+                    decoded = (0x31, Array("\(caller)>\(target)".utf8))
+                case .ping(let caller, let target, let quality, let sn):
+                    print("PING \(caller)>\(target) quality=\(quality) S:N=\(sn)")
+                    decoded = (0x3E, Array("\(caller)>\(target)".utf8))
+                case .identification(let callsign, let grid, let quality):
+                    print("ID \(callsign) [\(grid)] quality=\(quality)")
+                    decoded = (0x30, Array("\(callsign) \(grid)".utf8))
+                case .connectAcknowledgement(let type, let ms, let quality):
+                    print(String(format: "CONACK type=0x%02X leader=%dms quality=%d", type, ms, quality))
+                    decoded = (type, Array("\(ms)".utf8))
+                case .pingAcknowledgement(let sn, let quality):
+                    print("PINGACK S:N=\(sn) quality=\(quality)")
+                    decoded = (0x3D, Array("\(sn) \(quality)".utf8))
                 }
             }
             index = end
@@ -171,6 +191,29 @@ func run(_ arguments: [String]) throws {
         try writeWAV(silence + transmission.samples + silence, to: arguments[5])
         let peak = transmission.samples.map { abs($0) }.max() ?? 0
         print("wrote \(transmission.samples.count) samples filtered=\(transmission.isFiltered) peak=\(peak)")
+
+    case ("control", _) where arguments.count >= 4:
+        let out = arguments[arguments.count - 1]
+        let leaderSymbols = Int(arguments[arguments.count - 2]) ?? 12
+        let args = Array(arguments[2 ..< arguments.count - 2])
+        let encoded: [UInt8]
+        switch (arguments[1], args.count) {
+        case ("conreq", 3):
+            guard let bandwidth = ARDOPConnectBandwidth(args[2]) else { throw HarnessError.usage }
+            encoded = try ARDOPControlFrameEncoder.connectRequest(from: args[0], to: args[1], bandwidth: bandwidth)
+        case ("ping", 2): encoded = try ARDOPControlFrameEncoder.ping(from: args[0], to: args[1])
+        case ("id", 2): encoded = try ARDOPControlFrameEncoder.identification(callsign: args[0], gridSquare: args[1])
+        case ("conack", 3): encoded = try ARDOPControlFrameEncoder.connectAcknowledgement(try hexByte(args[0]), receivedLeaderMs: Int(args[1]) ?? 0, sessionIdentifier: try hexByte(args[2]))
+        case ("pingack", 2): encoded = ARDOPControlFrameEncoder.pingAcknowledgement(signalToNoise: Int(args[0]) ?? 0, quality: Int(args[1]) ?? 0)
+        case ("ack", 2): encoded = ARDOPControlFrameEncoder.dataAcknowledgement(quality: Int(args[0]) ?? 0, sessionIdentifier: try hexByte(args[1]))
+        case ("nak", 2): encoded = ARDOPControlFrameEncoder.dataNegativeAcknowledgement(quality: Int(args[0]) ?? 0, sessionIdentifier: try hexByte(args[1]))
+        case ("short", 2): encoded = try ARDOPControlFrameEncoder.control(try hexByte(args[0]), sessionIdentifier: try hexByte(args[1]))
+        default: throw HarnessError.usage
+        }
+        let transmission = try ARDOPTransmitter.prepare(encodedFrame: encoded, leaderSymbols: leaderSymbols)
+        let silence = [Int32](repeating: 0, count: 6_000)
+        try writeWAV(silence + transmission.samples + silence, to: out)
+        print(String(format: "wrote type=0x%02X bytes=%@ samples=%d", encoded[0], hexString(encoded), transmission.samples.count))
 
     default:
         throw HarnessError.usage

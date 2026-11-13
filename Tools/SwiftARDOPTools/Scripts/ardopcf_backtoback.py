@@ -2,13 +2,14 @@
 """Back-to-back interoperability test: ardopcf <-> SwiftARDOP, no audio hardware.
 
 ardopcf -> SwiftARDOP: ardopcf runs with the NOSOUND dummy device and `-T`
-(write TX WAV); the TXFRAME host command sends each classic 4FSK frame with
-random full-length data.  ardop-b2b decodes each WAV and the payload is
-compared with ardopcf's TXFRAME debug log line.
+(write TX WAV); the TXFRAME host command sends each classic 4FSK data frame
+with random full-length data and each control frame with known parameters.
+`ardop-b2b stream` decodes each WAV; data payloads are compared with
+ardopcf's TXFRAME debug log line, control frames with what was requested.
 
 SwiftARDOP -> ardopcf: ardop-b2b writes each frame (seeded payload, 240 ms
 leader) to WAV; `ardopcf --decodewav` in PROTOCOLMODE RXO decodes it and the
-eutf8 payload in its log is compared.
+eutf8 payload (or the control-frame report) in its log is compared.
 
 Usage (from Tools/SwiftARDOPTools):
     swift build -c release
@@ -38,6 +39,43 @@ FRAMES = [
     ("4FSK.500.100.E", 0x4A, 64), ("4FSK.500.100.O", 0x4B, 64),
     ("4FSK.2000.600S.E", 0x7C, 200), ("4FSK.2000.600S.O", 0x7D, 200),
     ("4FSK.2000.600.E", 0x7A, 600), ("4FSK.2000.600.O", 0x7B, 600),
+]
+
+
+ARQ_SESSION = 0x5A
+
+# Control frames: (label, ardopcf TXFRAME arguments, ardop-b2b control arguments,
+#                  session for the SwiftARDOP receiver, regex on ardop-b2b stream
+#                  output, regex on ardopcf's RXO decode log)
+CONTROL_FRAMES = [
+    ("ConReq500M", "ConReq500M W1XYZ K1ABC", ["conreq", "K1ABC", "W1XYZ", "500M"], None,
+     r"CONREQ 500M K1ABC>W1XYZ", rb"ConReq500M frame received OK"),
+    ("ConReq2000F", "ConReq2000F W1XYZ-7 K1ABC", ["conreq", "K1ABC", "W1XYZ-7", "2000F"], None,
+     r"CONREQ 2000F K1ABC>W1XYZ-7", rb"ConReq2000F frame received OK"),
+    ("Ping", "Ping W1XYZ K1ABC", ["ping", "K1ABC", "W1XYZ"], None,
+     r"PING K1ABC>W1XYZ", rb"PING K1ABC>W1XYZ"),
+    ("IDFrame", "IDFrame K1ABC FM19ab", ["id", "K1ABC", "FM19ab"], None,
+     r"ID K1ABC \[FM19AB\]", rb"IDFrame: K1ABC \[FM19ab\]"),
+    ("ConAck500", f"ConAck500 240 0x{ARQ_SESSION:02X}", ["conack", "3A", "240", f"{ARQ_SESSION:02X}"], ARQ_SESSION,
+     r"CONACK type=0x3A leader=240ms", rb"Remote leader timing reported: 240 ms"),
+    ("PingAck", "PingAck 12 80", ["pingack", "12", "80"], None,
+     r"PINGACK S:N=12 quality=80", rb"PingAck data is S:N=12 and Quality=80"),
+    ("DataACK", f"DataACK 90 0x{ARQ_SESSION:02X}", ["ack", "90", f"{ARQ_SESSION:02X}"], ARQ_SESSION,
+     r"decoded type=0xFA quality=90", rb"DataAck FrameType \(0xFA\)"),
+    ("DataNAK", f"DataNAK 50 0x{ARQ_SESSION:02X}", ["nak", "50", f"{ARQ_SESSION:02X}"], ARQ_SESSION,
+     r"decoded type=0x06 quality=50", rb"DataNAK frame received OK"),
+    ("BREAK", f"BREAK 0x{ARQ_SESSION:02X}", ["short", "23", f"{ARQ_SESSION:02X}"], ARQ_SESSION,
+     r"decoded type=0x23", rb"BREAK frame received OK"),
+    ("IDLE", f"IDLE 0x{ARQ_SESSION:02X}", ["short", "24", f"{ARQ_SESSION:02X}"], ARQ_SESSION,
+     r"decoded type=0x24", rb"IDLE frame received OK"),
+    ("DISC", f"DISC 0x{ARQ_SESSION:02X}", ["short", "29", f"{ARQ_SESSION:02X}"], ARQ_SESSION,
+     r"decoded type=0x29", rb"DISC frame received OK"),
+    ("END", f"END 0x{ARQ_SESSION:02X}", ["short", "2C", f"{ARQ_SESSION:02X}"], ARQ_SESSION,
+     r"decoded type=0x2C", rb"END frame received OK"),
+    ("ConRejBusy", f"ConRejBusy 0x{ARQ_SESSION:02X}", ["short", "2D", f"{ARQ_SESSION:02X}"], ARQ_SESSION,
+     r"decoded type=0x2D", rb"ConRejBusy frame received OK"),
+    ("ConRejBW", f"ConRejBW 0x{ARQ_SESSION:02X}", ["short", "2E", f"{ARQ_SESSION:02X}"], ARQ_SESSION,
+     r"decoded type=0x2E", rb"ConRejBW frame received OK"),
 ]
 
 
@@ -93,6 +131,8 @@ def ardopcf_to_swift(ardopcf, tool, workdir):
         for name, _, _ in FRAMES:
             # WAV names have one-second resolution; space frames apart.
             commands += [f"TXFRAME {name} _ 0x{FEC_SESSION:02X}", ("SLEEP", 2.2)]
+        for _, txframe, _, _, _, _ in CONTROL_FRAMES:
+            commands += [f"TXFRAME {txframe}", ("SLEEP", 2.2)]
         host_session(HOST_PORT, commands)
     finally:
         process.terminate()
@@ -108,8 +148,15 @@ def ardopcf_to_swift(ardopcf, tool, workdir):
         match = re.search(r"payload=([0-9A-F]*)", output)
         ok = bool(match) and match.group(1) == expected
         results.append((name, int(count), ok, "" if ok else output.strip().splitlines()[-1]))
-    if len(results) != len(FRAMES):
-        results.append(("(missing)", 0, False, f"{len(sent)} frames logged, {len(wavs)} WAVs"))
+    if len(sent) != len(FRAMES):
+        results.append(("(missing)", 0, False, f"{len(sent)} data frames logged"))
+    control_wavs = wavs[len(sent):]
+    for (label, _, _, session, pattern, _), wav in zip(CONTROL_FRAMES, control_wavs):
+        output = b2b(tool, "stream", wav, *([f"{session:02X}"] if session is not None else []))
+        ok = re.search(pattern, output) is not None
+        results.append((label, 0, ok, "" if ok else output.strip().splitlines()[-1]))
+    if len(control_wavs) != len(CONTROL_FRAMES):
+        results.append(("(missing)", 0, False, f"{len(control_wavs)} control WAVs for {len(CONTROL_FRAMES)} frames"))
     return results
 
 
@@ -132,6 +179,17 @@ def swift_to_ardopcf(ardopcf, tool, workdir):
         ok = bool(status) and status.group(1) == b"PASS" and bool(data) and from_eutf8(data.group(1)) == expected
         detail = f"quality {status.group(2).decode()}, RS fixed {status.group(3).decode()}" if status else "no decode"
         results.append((name, length, ok, detail))
+
+    for label, _, control_args, _, _, pattern in CONTROL_FRAMES:
+        wav = os.path.join(workdir, f"swift_{label}.wav")
+        b2b(tool, "control", *control_args, "12", wav)
+        logdir = os.path.join(workdir, f"log_{label}")
+        os.makedirs(logdir, exist_ok=True)
+        subprocess.run([ardopcf, "-G", "0", "-l", logdir, "-H", "PROTOCOLMODE RXO", "-d", wav, str(DECODE_PORT)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        log = open(glob.glob(os.path.join(logdir, "ARDOPDebug*.log"))[0], "rb").read()
+        ok = re.search(pattern, log) is not None
+        results.append((label, 0, ok, "" if ok else "not reported by ardopcf"))
     return results
 
 
@@ -149,7 +207,8 @@ def main():
         print(f"\n{title}")
         for name, length, ok, detail in run(args.ardopcf, args.tool, os.path.join(workdir, sub)):
             failures += not ok
-            print(f"  {name:18} {length:4} bytes  {'MATCH' if ok else 'FAIL '}  {detail}")
+            size = f"{length:4} bytes" if length else "  control "
+            print(f"  {name:18} {size}  {'MATCH' if ok else 'FAIL '}  {detail}")
     print(f"\nWAVs and logs: {workdir}")
     sys.exit(1 if failures else 0)
 

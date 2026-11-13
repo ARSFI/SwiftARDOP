@@ -45,9 +45,21 @@ public struct ARDOPFrameReceiver: Sendable {
         /// A frame type was accepted; the body (if any) is still being received.
         case frameTypeAcquired(frameType: UInt8, leaderReceivedMs: Int)
         case frameTypeRejected
+        /// A data frame, DataACK/NAK (empty payload, quality from the type) or
+        /// short control frame (empty payload).
         case frameDecoded(frameType: UInt8, payload: [UInt8], quality: Int)
         case frameFailed(frameType: UInt8, quality: Int)
         case frameUnsupported(frameType: UInt8)
+        /// ConReq (0x31…0x38).  Whether to answer is the ARQ layer's decision.
+        case connectRequest(bandwidth: ARDOPConnectBandwidth, caller: String, target: String, quality: Int, signalToNoise: Int)
+        /// Ping (0x3E).  Upstream only decodes it in DISC with LISTEN on; the ARQ layer applies that.
+        case ping(caller: String, target: String, quality: Int, signalToNoise: Int)
+        /// ID frame (0x30).  The grid square is as sent, trimmed, not re-cased.
+        case identification(callsign: String, gridSquare: String, quality: Int)
+        /// ConAck (0x39…0x3C) with the leader length the other station measured.
+        case connectAcknowledgement(frameType: UInt8, receivedLeaderMs: Int, quality: Int)
+        /// PingAck (0x3D) with the S:N and quality the other station measured.
+        case pingAcknowledgement(signalToNoise: Int, quality: Int)
     }
 
     public var settings: Settings
@@ -56,6 +68,8 @@ public struct ARDOPFrameReceiver: Sendable {
     public var offsetHz: Double { leaderSearch.offsetHz }
     /// Raw samples held while searching; useful to confirm the buffer stays bounded.
     public var bufferedSampleCount: Int { received.count - readPointer }
+    /// Which blocks of the current 600 baud frame type have already passed (bits 0x80, 0x40, 0x20).
+    var sixHundredBaudPassedBlocks: UInt8 { blockAccumulator.passedMask }
 
     private var received: [Int32] = []
     private var readPointer = 0
@@ -64,6 +78,7 @@ public struct ARDOPFrameReceiver: Sendable {
     private var mixedReadPointer = 30
     private var leaderSearch = ARDOPLeaderSearch()
     private var demodulator = ARDOPFSKDemodulator()
+    private var blockAccumulator = SixHundredBaudBlockAccumulator()
     private var frameType: UInt8 = 0
     private var frameTypeTones: [Int32] = []
     private var samplesToComplete = 0
@@ -203,6 +218,7 @@ public struct ARDOPFrameReceiver: Sendable {
     // MARK: - Decoding (upstream DecodeFrame, 4FSK paths)
 
     private mutating func decodeCurrentFrame(context: Context) -> Event {
+        let pointer = mixedReadPointer
         if frameType <= 0x1F || frameType >= 0xE0 {
             // DataACK / DataNAK carry quality in their low five bits.
             return .frameDecoded(frameType: frameType, payload: [], quality: 38 + 2 * Int(frameType & 0x1F))
@@ -210,27 +226,130 @@ public struct ARDOPFrameReceiver: Sendable {
         if ARDOPFrameCatalog.isShortControlFrame(frameType) {
             return .frameDecoded(frameType: frameType, payload: [], quality: ARDOP4FSKQuality.measure(frameTypeTones) ?? 0)
         }
+        switch frameType {
+        case 0x31 ... 0x38:
+            let (frame, quality) = ARDOPControlFrameDecoder.callsignFrame(mixed, pointer: pointer, demodulator: &demodulator, measureSignalToNoise: true)
+            guard let frame, let bandwidth = ARDOPConnectBandwidth(frameType: frameType) else { return .frameFailed(frameType: frameType, quality: quality) }
+            return .connectRequest(bandwidth: bandwidth, caller: frame.first, target: frame.second, quality: quality, signalToNoise: frame.signalToNoise ?? 0)
+        case 0x3E:
+            let (frame, quality) = ARDOPControlFrameDecoder.callsignFrame(mixed, pointer: pointer, demodulator: &demodulator, measureSignalToNoise: true)
+            guard let frame else { return .frameFailed(frameType: frameType, quality: quality) }
+            return .ping(caller: frame.first, target: frame.second, quality: quality, signalToNoise: frame.signalToNoise ?? 0)
+        case 0x30:
+            let (frame, quality) = ARDOPControlFrameDecoder.callsignFrame(mixed, pointer: pointer, demodulator: &demodulator, measureSignalToNoise: false)
+            guard let frame else { return .frameFailed(frameType: frameType, quality: quality) }
+            // The second field is a grid square, not a callsign.
+            return .identification(callsign: frame.first, gridSquare: Self.gridSquare(from: mixed, pointer: pointer) ?? "", quality: quality)
+        case 0x39 ... 0x3C:
+            let (timing, quality) = ARDOPControlFrameDecoder.connectAcknowledgement(mixed, pointer: pointer, demodulator: &demodulator)
+            guard let timing else { return .frameFailed(frameType: frameType, quality: quality) }
+            // Upstream clears the last data frame type here, so the next data frame starts fresh.
+            blockAccumulator.reset()
+            return .connectAcknowledgement(frameType: frameType, receivedLeaderMs: timing, quality: quality)
+        case 0x3D:
+            let (report, quality) = ARDOPControlFrameDecoder.pingAcknowledgement(mixed, pointer: pointer, demodulator: &demodulator)
+            guard let report else { return .frameFailed(frameType: frameType, quality: quality) }
+            return .pingAcknowledgement(signalToNoise: report.signalToNoise, quality: report.quality)
+        default:
+            break
+        }
+
         guard let descriptor = ARDOPFrameCatalog.descriptor(for: frameType), descriptor.isDataFrame,
               descriptor.modulation == .fsk4, descriptor.carrierCount == 1,
               let byteCount = ARDOPFSKFrameDemodulator.encodedByteCount(for: descriptor) else {
             return .frameUnsupported(frameType: frameType)
         }
+        let sessionIdentifier = context.sessionMode.sessionIdentifier
 
-        let output: ARDOPFSKDemodulator.Output?
         if descriptor.baud == 600 {
             // Deviation: refine symbol timing before the 600 baud tracker starts (see FSKDemodulator).
-            let pointer = mixedReadPointer + ARDOPFSKDemodulator.refine600BaudTiming(mixed, pointer: mixedReadPointer)
-            output = demodulator.demodulateOneCarrier600Baud(mixed, pointer: pointer, baud: 600, centreFrequency: 1_500, symbolCount: byteCount * 4)
-        } else {
-            output = demodulator.demodulateOneCarrier(mixed, pointer: mixedReadPointer, baud: descriptor.baud, centreFrequency: 1_500, symbolCount: byteCount * 4)
+            let start = pointer + ARDOPFSKDemodulator.refine600BaudTiming(mixed, pointer: pointer)
+            guard let output = demodulator.demodulateOneCarrier600Baud(mixed, pointer: start, baud: 600, centreFrequency: 1_500, symbolCount: byteCount * 4) else {
+                return .frameFailed(frameType: frameType, quality: 0)
+            }
+            let quality = ARDOP4FSKQuality.measure(output.toneMagnitudes) ?? 0
+            if let payload = blockAccumulator.decode(frameType: frameType, descriptor: descriptor, rawData: output.data, sessionIdentifier: sessionIdentifier) {
+                return .frameDecoded(frameType: frameType, payload: payload, quality: quality)
+            }
+            return .frameFailed(frameType: frameType, quality: quality)
         }
-        guard let output else { return .frameFailed(frameType: frameType, quality: 0) }
+
+        guard let output = demodulator.demodulateOneCarrier(mixed, pointer: pointer, baud: descriptor.baud, centreFrequency: 1_500, symbolCount: byteCount * 4) else {
+            return .frameFailed(frameType: frameType, quality: 0)
+        }
         let quality = ARDOP4FSKQuality.measure(output.toneMagnitudes) ?? 0
-        let sessionIdentifier = context.sessionMode.sessionIdentifier
         let encoded = [frameType, frameType ^ sessionIdentifier] + output.data
         if let decoded = try? ARDOPFrameDecoder.decode(encoded, sessionIdentifier: sessionIdentifier) {
             return .frameDecoded(frameType: frameType, payload: decoded.payload, quality: quality)
         }
         return .frameFailed(frameType: frameType, quality: quality)
+    }
+
+    /// Re-reads the ID frame body for its grid square (upstream `DemodDecode4FSKID`).
+    private static func gridSquare(from mixed: [Int32], pointer: Int) -> String? {
+        var scratch = ARDOPFSKDemodulator()
+        guard let output = scratch.demodulateOneCarrier(mixed, pointer: pointer, baud: 50, centreFrequency: 1_500, symbolCount: 16 * 4),
+              let decoder = try? ARDOPReedSolomonDecoder(corrections: 2),
+              case .valid(let data) = decoder.decode(output.data) else { return nil }
+        return ARDOPCallsign.decompressGridSquare(Array(data[6 ..< 12]))
+    }
+}
+
+/// Upstream `Decode4FSK600bdData`'s `Static` state: blocks of a 600 baud
+/// frame that already passed RS and CRC are kept while the same frame type
+/// repeats, so a retransmission only has to deliver the blocks that failed.
+///
+/// Upstream's 50/100 baud path (`DemodDecode4FSKData`) has the equivalent
+/// state too, but in a production install it is reset on every call, so no
+/// memory is kept there.  See PORTING.md.
+struct SixHundredBaudBlockAccumulator: Sendable {
+    private var lastFrameType: UInt8 = 0
+    private var passed: UInt8 = 0
+    private var blocks: [[UInt8]] = [[], [], []]
+
+    var passedMask: UInt8 { passed }
+
+    /// Upstream sets `bytLastDataFrameType = 0` after a ConAck.
+    mutating func reset() {
+        lastFrameType = 0
+        passed = 0
+        blocks = [[], [], []]
+    }
+
+    mutating func decode(frameType: UInt8, descriptor: ARDOPFrameDescriptor, rawData: [UInt8], sessionIdentifier: UInt8) -> [UInt8]? {
+        if lastFrameType != frameType {
+            passed = 0
+            lastFrameType = frameType
+            blocks = [[], [], []]
+        }
+        let blockCount = descriptor.dataLength > 200 ? 3 : 1
+        let dataLength = descriptor.dataLength / blockCount
+        let parityLength = descriptor.reedSolomonLength / blockCount
+        let blockLength = dataLength + 3 + parityLength
+        let masks: [UInt8] = [0x80, 0x40, 0x20]
+        for block in 0 ..< blockCount where passed & masks[block] == 0 {
+            let codeword = Array(rawData[(block * blockLength) ..< ((block + 1) * blockLength)])
+            if let payload = Self.correct(codeword, dataLength: dataLength, parityLength: parityLength, frameType: frameType) {
+                blocks[block] = payload
+                passed |= masks[block]
+            }
+        }
+        let complete: UInt8 = blockCount == 1 ? 0x80 : 0xE0
+        return passed == complete ? Array(blocks[0 ..< blockCount].joined()) : nil
+    }
+
+    /// Upstream `CorrectRawDataWithRS` for one block.
+    private static func correct(_ codeword: [UInt8], dataLength: Int, parityLength: Int, frameType: UInt8) -> [UInt8]? {
+        let uncorrected = Array(codeword.prefix(dataLength + 3))
+        var block: [UInt8]?
+        if ARDOPCRC16.isValid(uncorrected, frameType: frameType) {
+            block = uncorrected
+        } else if let decoder = try? ARDOPReedSolomonDecoder(corrections: parityLength / 2),
+                  case .valid(let corrected) = decoder.decode(codeword),
+                  ARDOPCRC16.isValid(corrected, frameType: frameType) {
+            block = corrected
+        }
+        guard let block, Int(block[0]) <= dataLength else { return nil }
+        return Array(block[1 ..< 1 + Int(block[0])])
     }
 }

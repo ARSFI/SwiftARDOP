@@ -17,6 +17,10 @@ ardopcf `-T` captures and of ARDOP_Win's `EncodeModulate.CreateWaveStream`.
 ardop-b2b decode <in.wav> <sessionHex>      # exhaustive frame-ID search (test aid)
 ardop-b2b stream <in.wav> [sessionHex]      # streaming receiver, 100 ms blocks; session => connected
 ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
+ardop-b2b control <kind> <args...> <leaderSymbols> <out.wav>
+    conreq <my> <target> <bw e.g. 500M|2000F> | ping <my> <target> | id <call> <grid>
+    conack <typeHex> <leaderMs> <sessionHex> | pingack <sn> <quality>
+    ack <quality> <sessionHex> | nak <quality> <sessionHex> | short <typeHex> <sessionHex>
 ```
 
 `stream` appends a second of silence to the capture, because ardopcf's `-T`
@@ -63,3 +67,10 @@ captures are now kept as reference vectors in
 SwiftARDOP reports quality 97–98 for ardopcf's 50/100 baud frames and 76–78
 for its 600 baud frames (which pass through ardopcf's 2000 Hz transmit
 filter).  Still not covered: ARQ exchanges, PSK/16QAM, control frames.
+
+2026-11-12, same ardopcf: 24 of 24 frame kinds match both ways, the ten
+data frames plus ConReq (MAX and FORCED), Ping, IDFrame, ConAck, PingAck,
+DataACK, DataNAK, BREAK, IDLE, DISC, END, ConRejBusy and ConRejBW.  600 baud
+frames are now sent through the 2000 Hz transmit filter with the trailer;
+ardopcf reports quality 92–93 for them.  Still not covered: ARQ exchanges,
+PSK/16QAM.

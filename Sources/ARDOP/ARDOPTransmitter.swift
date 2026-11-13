@@ -12,11 +12,7 @@ public enum ARDOPTransmitter {
         case frameEncodingFailed
     }
 
-    /// Creates a complete encoded frame and its current 12 kHz transmit waveform.
-    ///
-    /// The 200 Hz and 500 Hz one-carrier modes are filtered. Wider classic FSK
-    /// modes currently return their unfiltered waveform while their filters are
-    /// being ported.
+    /// Encodes a data frame and produces its transmit waveform.
     public static func prepare(
         frameType: UInt8,
         payload: [UInt8],
@@ -28,20 +24,29 @@ public enum ARDOPTransmitter {
             payload: payload,
             sessionIdentifier: sessionIdentifier
         )
-        guard let descriptor = ARDOPFrameCatalog.descriptor(for: frameType), descriptor.modulation == .fsk4 else {
-            throw Error.unsupportedFrameType(frameType)
-        }
+        return try prepare(encodedFrame: encodedFrame, leaderSymbols: leaderSymbols)
+    }
 
-        let samples: [Int32]?
-        if descriptor.carrierCount == 1, descriptor.baud == 50 {
-            samples = ARDOPFSKFrameIdentifierModulator.modulateFiltered200Hz(frameType: frameType, encodedFrame: encodedFrame, leaderSymbols: leaderSymbols)
-        } else if descriptor.carrierCount == 1, descriptor.baud == 100 {
-            samples = ARDOPFSKFrameIdentifierModulator.modulateFiltered500Hz(frameType: frameType, encodedFrame: encodedFrame, leaderSymbols: leaderSymbols)
-        } else {
-            samples = ARDOPFSKFrameIdentifierModulator.modulateData(frameType: frameType, encodedFrame: encodedFrame, leaderSymbols: leaderSymbols)
+    /// Produces the transmit waveform for an already encoded 4FSK frame: a
+    /// data frame from `ARDOPFrameEncoder` or a control frame from
+    /// `ARDOPControlFrameEncoder`.  Upstream `Mod4FSKData` / `Mod4FSK600BdData`
+    /// followed by the transmit filter for the frame's bandwidth.
+    public static func prepare(encodedFrame: [UInt8], leaderSymbols: Int = 0) throws -> ARDOPTransmission {
+        guard let frameType = encodedFrame.first,
+              let descriptor = ARDOPFrameCatalog.descriptor(for: frameType), descriptor.modulation == .fsk4,
+              descriptor.carrierCount == 1 else {
+            throw Error.unsupportedFrameType(encodedFrame.first ?? 0)
         }
-        guard let samples else { throw Error.frameEncodingFailed }
-        return ARDOPTransmission(frameType: frameType, encodedFrame: encodedFrame, samples: samples, isFiltered: descriptor.carrierCount == 1 && descriptor.baud < 600)
+        guard let raw = ARDOPFSKFrameIdentifierModulator.modulateData(frameType: frameType, encodedFrame: encodedFrame, leaderSymbols: leaderSymbols) else {
+            throw Error.frameEncodingFailed
+        }
+        let samples: [Int32]
+        switch descriptor.baud {
+        case 50: samples = ARDOPFSKTransmitFilter.filter200Hz(raw)
+        case 100: samples = ARDOPFSKTransmitFilter.filter500Hz(raw)
+        default: samples = ARDOPFSKTransmitFilter.filter2000Hz(raw)
+        }
+        return ARDOPTransmission(frameType: frameType, encodedFrame: encodedFrame, samples: samples, isFiltered: true)
     }
 }
 
