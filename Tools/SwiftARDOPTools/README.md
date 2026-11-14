@@ -74,3 +74,10 @@ DataACK, DataNAK, BREAK, IDLE, DISC, END, ConRejBusy and ConRejBW.  600 baud
 frames are now sent through the 2000 Hz transmit filter with the trailer;
 ardopcf reports quality 92–93 for them.  Still not covered: ARQ exchanges,
 PSK/16QAM.
+
+2026-11-14, same ardopcf: all 76 classic frame kinds match both ways, adding
+every 4PSK, 8PSK and 16QAM frame at 200, 500, 1000 and 2000 Hz.  ardopcf
+truncates long debug lines, so for 8PSK.2000 and 16QAM.2000 only the logged
+prefix (about 676 bytes) of its payload can be compared in that direction.
+ardopcf reports quality 85 for SwiftARDOP's 4PSK and 68–71 for 8PSK/16QAM,
+the same figures it gives its own frames.  Still not covered: ARQ exchanges.

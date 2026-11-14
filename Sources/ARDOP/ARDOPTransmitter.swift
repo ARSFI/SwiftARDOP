@@ -33,10 +33,15 @@ public enum ARDOPTransmitter {
     /// followed by the transmit filter for the frame's bandwidth.
     public static func prepare(encodedFrame: [UInt8], leaderSymbols: Int = 0) throws -> ARDOPTransmission {
         guard let frameType = encodedFrame.first,
-              let descriptor = ARDOPFrameCatalog.descriptor(for: frameType), descriptor.modulation == .fsk4,
-              descriptor.carrierCount == 1 else {
+              let descriptor = ARDOPFrameCatalog.descriptor(for: frameType) else {
             throw Error.unsupportedFrameType(encodedFrame.first ?? 0)
         }
+        if descriptor.modulation != .fsk4 {
+            // Upstream ModPSK / ModQAM, including the bandwidth's transmit filter.
+            let samples = try ARDOPPSKModulator.modulate(encodedFrame: encodedFrame, leaderSymbols: leaderSymbols)
+            return ARDOPTransmission(frameType: frameType, encodedFrame: encodedFrame, samples: samples, isFiltered: true)
+        }
+        guard descriptor.carrierCount == 1 else { throw Error.unsupportedFrameType(frameType) }
         guard let raw = ARDOPFSKFrameIdentifierModulator.modulateData(frameType: frameType, encodedFrame: encodedFrame, leaderSymbols: leaderSymbols) else {
             throw Error.frameEncodingFailed
         }

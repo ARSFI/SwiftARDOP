@@ -39,6 +39,19 @@ FRAMES = [
     ("4FSK.500.100.E", 0x4A, 64), ("4FSK.500.100.O", 0x4B, 64),
     ("4FSK.2000.600S.E", 0x7C, 200), ("4FSK.2000.600S.O", 0x7D, 200),
     ("4FSK.2000.600.E", 0x7A, 600), ("4FSK.2000.600.O", 0x7B, 600),
+    ("4PSK.200.100S.E", 0x42, 16), ("4PSK.200.100S.O", 0x43, 16),
+    ("4PSK.200.100.E", 0x40, 64), ("4PSK.200.100.O", 0x41, 64),
+    ("8PSK.200.100.E", 0x44, 108), ("8PSK.200.100.O", 0x45, 108),
+    ("16QAM.200.100.E", 0x46, 128), ("16QAM.200.100.O", 0x47, 128),
+    ("4PSK.500.100.E", 0x50, 128), ("4PSK.500.100.O", 0x51, 128),
+    ("8PSK.500.100.E", 0x52, 216), ("8PSK.500.100.O", 0x53, 216),
+    ("16QAM.500.100.E", 0x54, 256), ("16QAM.500.100.O", 0x55, 256),
+    ("4PSK.1000.100.E", 0x60, 256), ("4PSK.1000.100.O", 0x61, 256),
+    ("8PSK.1000.100.E", 0x62, 432), ("8PSK.1000.100.O", 0x63, 432),
+    ("16QAM.1000.100.E", 0x64, 512), ("16QAM.1000.100.O", 0x65, 512),
+    ("4PSK.2000.100.E", 0x70, 512), ("4PSK.2000.100.O", 0x71, 512),
+    ("8PSK.2000.100.E", 0x72, 864), ("8PSK.2000.100.O", 0x73, 864),
+    ("16QAM.2000.100.E", 0x74, 1024), ("16QAM.2000.100.O", 0x75, 1024),
 ]
 
 
@@ -146,8 +159,12 @@ def ardopcf_to_swift(ardopcf, tool, workdir):
         expected = payload.replace(" ", "")
         output = b2b(tool, "stream", wav)  # streaming receiver, unconnected (FEC) context
         match = re.search(r"payload=([0-9A-F]*)", output)
-        ok = bool(match) and match.group(1) == expected
-        results.append((name, int(count), ok, "" if ok else output.strip().splitlines()[-1]))
+        decoded = match.group(1) if match else ""
+        # ardopcf truncates long debug lines, so the log may hold only a prefix of the payload.
+        truncated = len(expected) < 2 * int(count)
+        ok = bool(match) and len(decoded) == 2 * int(count) and (decoded.startswith(expected) if truncated else decoded == expected)
+        detail = f"first {len(expected) // 2} bytes checked (ardopcf log truncated)" if ok and truncated else ("" if ok else output.strip().splitlines()[-1][:120])
+        results.append((name, int(count), ok, detail))
     if len(sent) != len(FRAMES):
         results.append(("(missing)", 0, False, f"{len(sent)} data frames logged"))
     control_wavs = wavs[len(sent):]
