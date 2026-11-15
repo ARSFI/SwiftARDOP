@@ -63,7 +63,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ARDOPProtocolTests",
-            dependencies: ["ARDOPProtocol"],
+            dependencies: ["ARDOPProtocol", "ARDOP"],
             path: "Tests/ARDOPProtocolTests"
         ),
     ],

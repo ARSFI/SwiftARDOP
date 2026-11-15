@@ -250,15 +250,15 @@ struct ARDOPCoreTests {
         #expect(!transmission.samples.isEmpty)
     }
 
-    @Test("Public modem actor owns session state and transmit preparation")
+    @Test("Public modem actor starts the engine and prepares transmissions")
     func modemFacade() async throws {
         let modem = ARDOPModem()
-        #expect(await modem.start() == .disc)
-        #expect(await modem.beginConnect() == .connecting)
-        #expect(await modem.acceptConnect() == .iss)
+        #expect(await modem.state == .offline)
+        let actions = await modem.start()
+        #expect(actions.contains(.host(.newState(.disc))))
+        #expect(await modem.state == .disc)
         let transmission = try await modem.prepareTransmission(frameType: 0x48, payload: [0x41], sessionIdentifier: 0x5A)
         #expect(!transmission.samples.isEmpty)
-        #expect(await modem.disconnect() == .disc)
     }
 
     @Test("Public receiver decodes a synchronized classic FSK frame")

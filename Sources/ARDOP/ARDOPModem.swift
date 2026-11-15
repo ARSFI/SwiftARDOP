@@ -2,86 +2,54 @@
 //  ARDOPModem.swift
 //  ARDOP
 //
+//  Concurrency-safe façade over the protocol engine.  The host-command
+//  surface MacWinlink uses (plan step 8) and the CoreAudio wiring (step 7)
+//  build on this; for now it exposes the engine's core operations.
+//
 
+import ARDOPCore
 import ARDOPProtocol
+import Foundation
 
-/// Concurrency-safe public façade for a classic ARDOP modem session.
 public actor ARDOPModem {
-    private let session = ARDOPARQSession()
+    private var engine: ARDOPARQEngine
+    private let clockOrigin = Date()
 
-    public init() {}
+    public init(settings: ARDOPEngineSettings = ARDOPEngineSettings()) {
+        engine = ARDOPARQEngine(settings: settings)
+    }
 
-    public var state: ARDOPProtocolState {
-        get async { await session.state }
+    private var now: TimeInterval { Date().timeIntervalSince(clockOrigin) }
+
+    public var state: ARDOPProtocolState { engine.state }
+
+    @discardableResult
+    public func start() -> [ARDOPEngineAction] { engine.start(now: now) }
+
+    public func connect(to target: String, repeats: Int = 5) -> [ARDOPEngineAction] {
+        engine.connect(to: target, repeats: repeats, now: now)
     }
 
     @discardableResult
-    public func start() async -> ARDOPProtocolState {
-        await session.apply(.start)
-    }
+    public func disconnect() -> Bool { engine.disconnect() }
 
-    @discardableResult
-    public func beginConnect() async -> ARDOPProtocolState {
-        await session.apply(.beginConnect)
-    }
+    public func abort() -> [ARDOPEngineAction] { engine.abort(now: now) }
 
-    @discardableResult
-    public func acceptConnect() async -> ARDOPProtocolState {
-        await session.apply(.connectAccepted)
-    }
+    public func send(_ data: [UInt8]) -> [ARDOPEngineAction] { engine.send(data) }
 
-    @discardableResult
-    public func disconnect() async -> ARDOPProtocolState {
-        _ = await session.apply(.beginDisconnect)
-        return await session.apply(.disconnected)
-    }
+    public func receive(_ samples: [Int32]) -> [ARDOPEngineAction] { engine.receive(samples, now: now) }
 
-    /// Prepares a classic FSK frame for delivery to an audio output implementation.
+    public func tick() -> [ARDOPEngineAction] { engine.tick(now: now) }
+
+    public func playbackFinished() -> [ARDOPEngineAction] { engine.playbackFinished(now: now) }
+
+    /// Prepares a classic frame waveform for an audio output implementation.
     public func prepareTransmission(
         frameType: UInt8,
         payload: [UInt8],
         sessionIdentifier: UInt8,
         leaderSymbols: Int = 0
     ) throws -> ARDOPTransmission {
-        try ARDOPTransmitter.prepare(
-            frameType: frameType,
-            payload: payload,
-            sessionIdentifier: sessionIdentifier,
-            leaderSymbols: leaderSymbols
-        )
-    }
-
-    /// Decodes a synchronized classic FSK frame supplied by an audio input implementation.
-    public func decodeSynchronizedFSK(
-        _ samples: [Int32],
-        sessionIdentifier: UInt8
-    ) throws -> ARDOPDecodedFrame {
-        try ARDOPReceiver.decodeSynchronizedFSK(samples, sessionIdentifier: sessionIdentifier)
-    }
-
-    /// Finds the first classic data-frame identifier in a modem-rate capture buffer.
-    public func firstFSKFrame(
-        in samples: [Int32],
-        sessionIdentifier: UInt8,
-        sampleStride: Int = 1
-    ) -> ARDOPFSKFrameAcquisition.Match? {
-        ARDOPReceiver.firstFSKFrame(
-            in: samples,
-            sessionIdentifier: sessionIdentifier,
-            sampleStride: sampleStride
-        )
-    }
-
-    /// Acquires and decodes the first complete classic FSK frame in a capture buffer.
-    public func decodeFirstFSKFrame(
-        in samples: [Int32],
-        sessionIdentifier: UInt8,
-        sampleStride: Int = 1
-    ) throws -> ARDOPDecodedFrame? {
-        try ARDOPReceiver.decodeFirstFSKFrame(
-            in: samples,
-            sessionIdentifier: sessionIdentifier,
-            sampleStride: sampleStride
-        )
+        try ARDOPTransmitter.prepare(frameType: frameType, payload: payload, sessionIdentifier: sessionIdentifier, leaderSymbols: leaderSymbols)
     }
 }

@@ -12,7 +12,11 @@
 
 import ARDOPCore
 
-/// ARQ protocol states, matching ARDOP's host-visible `NEWSTATE` values.
+/// ARDOP protocol states (upstream `Globals.ProtocolState`).
+///
+/// `rawValue` is upstream's enum name; `hostName` is what upstream sends in
+/// `NEWSTATE`, which is that name upper-cased (so `IRStoISS` is reported as
+/// `IRSTOISS`).
 public enum ARDOPProtocolState: String, Sendable, CaseIterable {
     case offline = "OFFLINE"
     case disc = "DISC"
@@ -20,6 +24,8 @@ public enum ARDOPProtocolState: String, Sendable, CaseIterable {
     case irs = "IRS"
     case idle = "IDLE"
     case irsToISS = "IRStoISS"
-    case connecting = "CONNECTING"
-    case disconnecting = "DISCONNECTING"
+    case fecSend = "FECSend"
+    case fecReceive = "FECRcv"
+
+    public var hostName: String { rawValue.uppercased() }
 }

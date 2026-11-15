@@ -54,6 +54,12 @@ public struct ARDOPLeaderSearch: Sendable {
         lastGoodFrameTypeDecode = time
     }
 
+    /// Forces the next search to cover the whole tuning range (upstream sets
+    /// `LastGoodTypeDecode` 30 s in the past on LISTEN and codec restarts).
+    public mutating func forgetGoodFrameTypeDecode() {
+        lastGoodFrameTypeDecode = -3_600
+    }
+
     /// Examines 1200 samples at `pointer`.  On detection the pointer is left
     /// at the leader; otherwise it advances one symbol (two with `slowCPU`).
     public mutating func search(_ samples: [Int32], pointer: inout Int, now: TimeInterval, settings: Settings) -> Detection? {

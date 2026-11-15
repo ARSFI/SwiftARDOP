@@ -169,9 +169,11 @@ public struct ARDOPFrameReceiver: Sendable {
     }
 
     /// Forgets all buffered audio and state, as on LISTEN or a mode change.
+    /// The next leader search covers the whole tuning range.
     public mutating func reset() {
         received.removeAll()
         readPointer = 0
+        leaderSearch.forgetGoodFrameTypeDecode()
         returnToLeaderSearch()
     }
 

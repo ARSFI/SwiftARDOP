@@ -56,8 +56,8 @@ functions.
 | `FFT.vb` | 406 | ARDOPCore | 1 | Not started | — | Replace with Accelerate vDSP; keep tests bit-close |
 | `AudioResampler.vb` | 102 | ARDOPCore | 1 | Not started | — | 48 kHz ↔ 12 kHz filtered conversion |
 | `WaveTools.vb` | — | Tools / tests | 1 | Not started | — | WAV read/write for vectors |
-| `ARDOPprotocol.vb` | 2819 | ARDOPProtocol | 1 (+2) | In progress | `5d8cfeb` | Actor-owned host-visible classic ARQ state transitions ported in `ARDOPARQSession.swift`; the receive half of `ProcessNewSamples` (sample buffering, the five-state acquisition chain, `DiscardOldSamples`, frame-completion wait) ported as `ARDOPFrameReceiver` in ARDOPCore, with the protocol decisions it embeds (BREAK replies, skipped decodes) left for the ARQ layer via `abandonFrame()`; frame exchange, timers, retries, and negotiation remain.  1.0.2.9 (`bc11cb3`) adds prompt cancellation of a pending negotiation on host DISCONNECT; port it with the ARQ engine. |
-| `BusyDetector.vb` | 495 | ARDOPProtocol | 1 | Not started | — | |
+| `ARDOPprotocol.vb` | 2368 at bc11cb3 | ARDOPProtocol | 1 (+2) | Ported (classic) | `bc11cb3` | `ARQEngine.swift`: every routine except `ResetReceiveBuffersAfterCodecRestart` (audio layer) and statistics logging.  Includes the repeat and capture-gating parts of `Main.vb` (MainPoll, `SendFrame`, `SoundIsPlaying` gate) and the PING/ConReq parts of `DecodeFrame`.  The receive half of `ProcessNewSamples` is `ARDOPFrameReceiver` (ARDOPCore); the pre-decode decisions it embeds (skip decode on DISCONNECT, BREAK on host request, IRStoISS handling) run in the engine when a frame completes.  1.0.2.9's prompt cancellation of a pending call on DISCONNECT (`CancelPendingARQConnection`) is included. |
+| `BusyDetector.vb` | 180 at bc11cb3 | ARDOPProtocol | 1 | Ported | `bc11cb3` | `BusyDetector.swift`: `BusyDetect3`, `SortSignals2`, `ClearBusy`, plus `Main.UpdateBusyDetector` (1024-sample windows, bins 25…231, DISC only, `BusyDet 0` reporting).  `SortSignals` (unused) not ported.  The 1.0.3.x rewrite is not ported (see watch items). |
 | `Globals.vb` | 789 | split | 1 | In progress | `bc11cb3` | Frame-type-aware CRC-16 and callsign session-ID CRC-8 ported in `CRC16.swift` and `CRC8.swift`; `CheckValidCallsignSyntax`, `CompressCallsign`, `CompressGridSquare`, `DeCompressCallsign`, `DeCompressGridSquare`, `ASCIIto6Bit`, `Bit6ToASCII` in `Callsign.swift`; settings and shared state remain to be split into owning types. |
 | `HostInterfaceNoIPWorks.vb` | 1582 | ARDOP | 1 | Not started | — | Behaviour only (command semantics, events); no TCP |
 | `WasapiAudio.vb`, `WasapiNative.vb`, `DirectSoundAudio.vb`, `PortAudioVB.vb` | 600 / 507 / 333 / — | ARDOPAudio | 1 | Replace | — | CoreAudio, device by UID |
@@ -82,6 +82,10 @@ bytes, frame selection, timing or host-visible behaviour.
 | `ARDOPLeaderSearch` | "20 s since the last good frame-type decode" is measured on the 12 kHz sample clock, not the wall clock. | Identical in real time; deterministic in tests. |
 | `ARDOPFrameTypeDecoder` | Non-matching-copy branches compare the two *minimum* distances. | 1.0.2.9 compared against the distance of the last candidate examined (`dblDistance1/2`), a bug upstream fixed on 2026-10-18 ("could prefer a weaker wrong type or reject a strong second copy"). |
 | `ARDOPFSKDemodulator.refine600BaudTiming` | Before a 600 baud frame is demodulated, the data pointer is refined over one symbol period using the tone separation of the first 48 data symbols that carry energy; ties keep the unrefined pointer. | ARDOP_Win's envelope correlator peak is broad (0.3 % across ±8 samples) and the 1500 Hz phase check is ambiguous every 4 samples, so leader framing lands up to ±8 samples off.  Harmless at 50/100 baud; at 600 baud (20-sample symbols) it put ardopcf's own captures at the RS limit and one in two long frames failed.  ardopcf addresses the same weakness with a sliding-DFT tracker and has disabled `Track1Car4FSK600bd`.  Upstream's tracker is kept after the refined start. |
+| `ARDOPARQEngine` | Upstream's timers, `Thread.Sleep`s and `Now()` are deadlines on the caller's clock; `tick` stands in for the 100 ms MainPoll. | Determinism and testability; behaviour at 100 ms resolution is the same. |
+| `ARDOPARQEngine` | `intRmtLeaderMeasure` (leader detect to frame type) is measured at capture-block granularity. | Upstream measures it on the capture thread at the same granularity. |
+| `ARDOPARQEngine.sendFrame` | A frame sent while another is playing is held and applied when playback ends, instead of blocking the caller as upstream's `SendFrame` does. | No threads to block; same order on the air. |
+| `ARDOPBusyDetector` | Power spectrum from Accelerate's DFT rather than `FFT.vb`. | Only magnitude ratios are used. |
 | `ARDOPGoertzel` | Window tables are precomputed for N = 240, 480, 1200. | Upstream rebuilds one cached window on each change of N; no numeric difference. |
 | `ARDOPReceiveFrontEnd.mixedAndFiltered` | One-shot captures are padded with the filter delay plus 0.5 % of their length. | Stand-in for upstream's `SamplesToComplete` allowance in the non-streaming test paths. |
 
@@ -96,6 +100,20 @@ bytes, frame selection, timing or host-visible behaviour.
 | `CorrectPhaseForTuningOffset` | The ramp branch tests the *sum* of first-quarter offsets against the length instead of their count. | Mirrored. |
 | `ModPSK` / `ModQAM` | The sample buffer is dimensioned one sample longer than it is filled, so every PSK/QAM frame ends with one zero sample before the trailer. | Mirrored; it is on the air. |
 | `DemodDecode4FSKPing` / `PingACK` | Decoded only in DISC (and LISTEN on for Ping); `PENDING` sent to the host on ConReq/Ping frame type. | Gating belongs to the ARQ layer; the receiver reports every decode. |
+
+### ARQ quirks kept as-is (1.0.2.9)
+
+| Where | Quirk | Effect |
+|---|---|---|
+| `ProcessRcvdARQFrame` IRS `IRSConAck` | After queuing the ACK to the ISS's ConAck, `GetNextFrameData(..., True)` sets `blnFramePending = False` (tag 0.6.0.1), cancelling that ACK.  The ISS repeats its ConAck and the IRS answers the repeat from `IRSData`. | Every incoming connection costs one ConAck repeat, about 2.5 s.  Self-healing.  ardopcf removed the line, so an ardopcf IRS ACKs at once.  **Candidate for a deliberate deviation; not changed without a decision.** |
+| `SendData` | `If bytFrameToSend And &H1 = bytLastDataFrameSent And &H1` parses as `bytFrameToSend And (&H1 = x) And &H1` and is never true. | No toggle; odd/even comes from `GetNextFrameData`. |
+| `Gearshift_9` | The 1000/2000 Hz "cancel the shift if the rest fits in one or two frames" cases hang off the outer `If`, so they never cancel a shift up. | Shift-ups at 1000/2000 Hz are not suppressed near the end of a transfer. |
+| `SendPING` / `GetNextARQFrame` | `dttLastPINGSent` is only set when a ping is *repeated*, and PINGACK reaches the host only within 5 s of it. | `PING target 1` never reports PINGACK to the host. |
+| `IRS` repeated ConReq | `IRSNegotiateBW` sets the session bandwidth, then `InitializeConnection` clears it until the ConAck arrives. | None visible. |
+| `GetNextARQFrame` | `ISS And ARQState = IRSConAck` branch is unreachable. | Not ported. |
+| `BusyDetect3` | After a bandwidth change the Narrow branch updates `intLastStart/Stop` first, so the Wide average is always smoothed, never re-initialised; `SortSignals2` divides the baseline by one less than its bin count. | Mirrored. |
+
+Not yet compared against ardopcf: ARQ exchanges need real-time audio in both directions, which arrives with the CoreAudio layer (plan step 7) and BlackHole testing (step 9).
 
 ## Upstream watch items
 
