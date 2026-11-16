@@ -64,24 +64,71 @@ public actor ARDOPModem {
     }
 
     /// ARDOP_Win drive level, 0…100.
-    public var driveLevel: Int {
-        get { audio?.driveLevel ?? ARDOPAudio.defaultDriveLevel }
-    }
+    public var driveLevel: Int { audio?.driveLevel ?? pendingDriveLevel }
 
     public func setDriveLevel(_ level: Int) {
-        audio?.driveLevel = max(0, min(100, level))
+        pendingDriveLevel = max(0, min(100, level))
+        audio?.driveLevel = pendingDriveLevel
     }
 
+    public var isListening: Bool { engine.listen }
+    public var isMonitoring: Bool { engine.monitor }
+    public var bufferedOutbound: Int { engine.bufferedOutbound }
+
+    public func setMonitor(_ monitor: Bool) { engine.monitor = monitor }
+
+    /// `BUSYDET` threshold, 0 (off) to 10.
+    public var busyThreshold: Int { engine.busyDetector.threshold }
+    public func setBusyThreshold(_ value: Int) { engine.busyDetector.threshold = max(0, min(10, value)) }
+
+    public func setProtocolMode(_ mode: ARDOPProtocolMode) { handle(engine.setProtocolMode(mode)) }
+    public func sendIdentification() { handle(engine.sendIdentification(now: now)) }
+    public func twoToneTest() { handle(engine.twoToneTest(now: now)) }
+    public func startFEC() { handle(engine.startFEC(now: now)) }
+    public func purgeBuffer() { handle(engine.purgeBuffer()) }
+    public func restoreBuffer() { handle(engine.restoreBuffer()) }
+
     // MARK: Lifecycle
+
+    /// Capture and playback devices for `startAudio()` (`CAPTURE` / `PLAYBACK`):
+    /// a CoreAudio UID or a device name.
+    public private(set) var captureDevice = ""
+    public private(set) var playbackDevice = ""
+    private var pendingDriveLevel = ARDOPAudio.defaultDriveLevel
+
+    public var isAudioRunning: Bool { audio != nil }
+
+    public func setDevices(capture: String? = nil, playback: String? = nil) {
+        if let capture { captureDevice = capture }
+        if let playback { playbackDevice = playback }
+    }
+
+    /// Resolves a UID or name to a device UID.
+    nonisolated static func resolveDevice(_ text: String) -> String? {
+        if let device = ARDOPAudioDevices.device(uid: text) { return device.uid }
+        let devices = ARDOPAudioDevices.all()
+        if let device = devices.first(where: { $0.uid.caseInsensitiveCompare(text) == .orderedSame }) { return device.uid }
+        return devices.first(where: { $0.name.caseInsensitiveCompare(text) == .orderedSame })?.uid
+    }
+
+    /// `CODEC TRUE`: opens the configured devices and starts the loop.
+    public func startAudio() throws {
+        guard let capture = Self.resolveDevice(captureDevice) else { throw ARDOPAudioDevices.Error.notFound(captureDevice) }
+        guard let playback = Self.resolveDevice(playbackDevice) else { throw ARDOPAudioDevices.Error.notFound(playbackDevice) }
+        try start(captureDeviceUID: capture, playbackDeviceUID: playback, driveLevel: pendingDriveLevel)
+    }
 
     /// Opens the sound devices (by CoreAudio UID), starts the engine and the loop.
     public func start(captureDeviceUID: String, playbackDeviceUID: String, driveLevel: Int = ARDOPAudio.defaultDriveLevel) throws {
         stop()
         let audio = try ARDOPModemAudio(captureDeviceUID: captureDeviceUID, playbackDeviceUID: playbackDeviceUID)
         audio.driveLevel = driveLevel
+        pendingDriveLevel = driveLevel
         try audio.start()
         self.audio = audio
-        handle(engine.start(now: now))
+        captureDevice = captureDevice.isEmpty ? captureDeviceUID : captureDevice
+        playbackDevice = playbackDevice.isEmpty ? playbackDeviceUID : playbackDevice
+        if engine.state == .offline { handle(engine.start(now: now)) }
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.poll()
@@ -101,7 +148,10 @@ public actor ARDOPModem {
     public func stop() {
         loop?.cancel()
         loop = nil
-        if audio?.isPlaying == true { continuation.yield(.ptt(false)) }
+        if audio?.isPlaying == true {
+            continuation.yield(.ptt(false))
+            handle(engine.playbackFinished(now: now))
+        }
         audio?.stop()
         audio = nil
     }
@@ -148,13 +198,13 @@ public actor ARDOPModem {
         for action in actions {
             switch action {
             case .transmit(let frame):
-                guard let audio, let transmission = try? ARDOPTransmitter.prepare(encodedFrame: frame.encoded, leaderSymbols: frame.leaderSymbols) else {
+                guard let audio, let samples = try? ARDOPTransmitter.waveform(for: frame, trailerLengthMs: engine.settings.trailerLengthMs) else {
                     // No audio (or an unencodable frame): complete at once so the engine does not stall.
                     handle(engine.playbackFinished(now: now))
                     continue
                 }
                 continuation.yield(.ptt(true))
-                audio.play(transmission.samples)
+                audio.play(samples)
             case .host(let event):
                 continuation.yield(.host(event))
             case .data(let tag, let bytes):

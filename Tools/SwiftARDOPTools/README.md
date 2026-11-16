@@ -21,6 +21,7 @@ ardop-b2b control <kind> <args...> <leaderSymbols> <out.wav>
 ardop-b2b devices                                   # CoreAudio devices and UIDs
 ardop-b2b session <deviceUID> [bytes] [bandwidth]   # two SwiftARDOP modems on one device
 ardop-b2b peer <deviceUID> <mycall> [target bytes] [bandwidth]   # one station, for ardopcf
+ardop-b2b hostpeer <device> <mycall>                # answering station driven by host command lines
     conreq <my> <target> <bw e.g. 500M|2000F> | ping <my> <target> | id <call> <grid>
     conack <typeHex> <leaderMs> <sessionHex> | pingack <sn> <quality>
     ack <quality> <sessionHex> | nak <quality> <sessionHex> | short <typeHex> <sessionHex>
@@ -105,3 +106,8 @@ The first live run exposed a real bug that the WAV harness could not: the
 resampler held back the final ~50 ms of every transmission, clipping the
 last header symbols of short frames.  Transmissions are now flushed with
 end-of-stream.
+
+`--hostpeer` runs the answering SwiftARDOP station through `ARDOPHostInterface`
+command lines only (CAPTURE, PLAYBACK, CODEC TRUE, …), as MacWinlink will.
+2026-11-16: ardopcf calling a host-driven SwiftARDOP station, 300 bytes at
+500MAX: MATCH.

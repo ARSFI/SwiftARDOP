@@ -59,7 +59,7 @@ functions.
 | `ARDOPprotocol.vb` | 2368 at bc11cb3 | ARDOPProtocol | 1 (+2) | Ported (classic) | `bc11cb3` | `ARQEngine.swift`: every routine except `ResetReceiveBuffersAfterCodecRestart` (audio layer) and statistics logging.  Includes the repeat and capture-gating parts of `Main.vb` (MainPoll, `SendFrame`, `SoundIsPlaying` gate) and the PING/ConReq parts of `DecodeFrame`.  The receive half of `ProcessNewSamples` is `ARDOPFrameReceiver` (ARDOPCore); the pre-decode decisions it embeds (skip decode on DISCONNECT, BREAK on host request, IRStoISS handling) run in the engine when a frame completes.  1.0.2.9's prompt cancellation of a pending call on DISCONNECT (`CancelPendingARQConnection`) is included. |
 | `BusyDetector.vb` | 180 at bc11cb3 | ARDOPProtocol | 1 | Ported | `bc11cb3` | `BusyDetector.swift`: `BusyDetect3`, `SortSignals2`, `ClearBusy`, plus `Main.UpdateBusyDetector` (1024-sample windows, bins 25…231, DISC only, `BusyDet 0` reporting).  `SortSignals` (unused) not ported.  The 1.0.3.x rewrite is not ported (see watch items). |
 | `Globals.vb` | 789 | split | 1 | In progress | `bc11cb3` | Frame-type-aware CRC-16 and callsign session-ID CRC-8 ported in `CRC16.swift` and `CRC8.swift`; `CheckValidCallsignSyntax`, `CompressCallsign`, `CompressGridSquare`, `DeCompressCallsign`, `DeCompressGridSquare`, `ASCIIto6Bit`, `Bit6ToASCII` in `Callsign.swift`; settings and shared state remain to be split into owning types. |
-| `HostInterfaceNoIPWorks.vb` | 1582 | ARDOP | 1 | Not started | — | Behaviour only (command semantics, events); no TCP |
+| `HostInterfaceNoIPWorks.vb` | 1692 at HEAD | ARDOP | 1 | Ported (behaviour) | `bc11cb3` | `ARDOPHostInterface.swift`: `ProcessCommandFromHost` for every protocol, audio and setting command (ABORT, ARQBW, ARQCALL, ARQTIMEOUT, AUTOBREAK, BREAK, BUFFER, BUSYBLOCK, BUSYDET, CAPTURE, CAPTUREDEVICES, CLOSE, CODEC, CWID, DATATOSEND, DISCONNECT, DRIVELEVEL, ENABLEPINGACK, FECID, FECMODE, FECREPEATS, FECSEND, GRIDSQUARE + `CheckGSSyntax`, INITIALIZE, LEADER, LISTEN, MONITOR, MYAUX, MYCALL, PING, PLAYBACK, PLAYBACKDEVICES, PROTOCOLMODE, PURGEBUFFER, RESTOREBUFFER, SENDID, SLOWCPU, SQUELCH, STATE, TRAILER, TUNERANGE, TWOTONETEST, VERSION) with upstream's exact reply text; async events as `SendCommandToHost` lines (NEWSTATE, PTT, BUSY, …); tagged data in both directions.  No TCP.  `Main.SendID` and `Main.Send5Sec50BaudTwoTone` are in the engine; `EncodeModulate.CWID` is `CWIdentifier.swift`. |
 | `Main.vb` DirectSound code (1.0.2.9); `WasapiAudio.vb`, `WasapiNative.vb`, `DirectSoundAudio.vb`, `PortAudioVB.vb` (1.0.3.x) | — | ARDOPAudio | 1 | Replaced | `bc11cb3` | 1.0.2.9 opens DirectSound at 12 kHz (Windows converts) with 1024-sample capture notifications and sets playback `Volume = Min(-5000 + 50 * DriveLevel, 0)`.  SwiftARDOP: CoreAudio devices by UID (`AudioDevices.swift`), separate AUHAL capture and playback units at the device rate (`HALUnits.swift`), lock-free SPSC rings (`AudioRingBuffer.swift`), AVAudioConverter Normal/max-quality conversion (`StreamResampler.swift`; each transmission flushed with end-of-stream), and the same drive-level law (`ARDOPAudio.driveGain`).  Capture takes channel 1; playback writes every channel. |
 | `Negotiation.vb` | 640 | ARDOPProtocol | 2 | Waiting for freeze | — | |
 | `ReliableSession.vb` | 632 | ARDOPProtocol | 2 | Waiting for freeze | — | |
@@ -86,6 +86,9 @@ bytes, frame selection, timing or host-visible behaviour.
 | `ARDOPARQEngine` | `intRmtLeaderMeasure` (leader detect to frame type) is measured at capture-block granularity. | Upstream measures it on the capture thread at the same granularity. |
 | `ARDOPARQEngine.sendFrame` | A frame sent while another is playing is held and applied when playback ends, instead of blocking the caller as upstream's `SendFrame` does. | No threads to block; same order on the air. |
 | `ARDOPBusyDetector` | Power spectrum from Accelerate's DFT rather than `FFT.vb`. | Only magnitude ratios are used. |
+| `ARDOPARQEngine` IRS `IRSConAck` | **Upstream fix adopted from 1.0.3.0** (`8f6ebc5`, 2026-10-10): the data modes are initialised *before* the ACK to the caller's ConAck is queued.  In 1.0.2.9 initialisation came after the ACK and cleared `blnFramePending`, cancelling it, so every incoming call cost one ConAck repeat (about 2.5–3 s). | A bug fix, not a protocol change: the caller's lost-ACK path is unchanged, and an immediate ACK is what an ardopcf IRS already sends to ARDOP_Win callers.  Phil applied the same reorder. |
+| `ARDOPHostInterface` | CAPTURE/PLAYBACK keep the parameter's case; CAPTUREDEVICES/PLAYBACKDEVICES list CoreAudio device names; RADIO*, DISPLAY, SETUPMENU, DEBUGLOG and CMDTRACE are not recognised; VERSION reports `SwiftARDOP_<ARDOP.version>`. | CoreAudio UIDs are case-sensitive and there are no DirectSound GUIDs; rig control is SwiftRigControl's job and MacWinlink owns the UI. |
+| `ARDOPHostInterface` | Command replies are emitted synchronously; engine events (NEWSTATE, BUFFER, PTT) arrive on the same line stream from the modem's event task, so their order relative to a reply is not fixed. | Upstream sends them from different threads with the same lack of ordering; hosts match replies by keyword. |
 | `ARDOPGoertzel` | Window tables are precomputed for N = 240, 480, 1200. | Upstream rebuilds one cached window on each change of N; no numeric difference. |
 | `ARDOPReceiveFrontEnd.mixedAndFiltered` | One-shot captures are padded with the filter delay plus 0.5 % of their length. | Stand-in for upstream's `SamplesToComplete` allowance in the non-streaming test paths. |
 
@@ -105,7 +108,6 @@ bytes, frame selection, timing or host-visible behaviour.
 
 | Where | Quirk | Effect |
 |---|---|---|
-| `ProcessRcvdARQFrame` IRS `IRSConAck` | After queuing the ACK to the ISS's ConAck, `GetNextFrameData(..., True)` sets `blnFramePending = False` (tag 0.6.0.1), cancelling that ACK.  The ISS repeats its ConAck and the IRS answers the repeat from `IRSData`. | Every incoming connection costs one ConAck repeat, about 2.5 s.  Self-healing.  ardopcf removed the line, so an ardopcf IRS ACKs at once.  **Candidate for a deliberate deviation; not changed without a decision.** |
 | `SendData` | `If bytFrameToSend And &H1 = bytLastDataFrameSent And &H1` parses as `bytFrameToSend And (&H1 = x) And &H1` and is never true. | No toggle; odd/even comes from `GetNextFrameData`. |
 | `Gearshift_9` | The 1000/2000 Hz "cancel the shift if the rest fits in one or two frames" cases hang off the outer `If`, so they never cancel a shift up. | Shift-ups at 1000/2000 Hz are not suppressed near the end of a transfer. |
 | `SendPING` / `GetNextARQFrame` | `dttLastPINGSent` is only set when a ping is *repeated*, and PINGACK reaches the host only within 5 s of it. | `PING target 1` never reports PINGACK to the host. |
@@ -114,6 +116,26 @@ bytes, frame selection, timing or host-visible behaviour.
 | `BusyDetect3` | After a bandwidth change the Narrow branch updates `intLastStart/Stop` first, so the Wide average is always smoothed, never re-initialised; `SortSignals2` divides the baseline by one less than its bin count. | Mirrored. |
 
 ARQ against ardopcf: `Tools/SwiftARDOPTools/Scripts/ardopcf_arq.py` runs real-time sessions over a shared BlackHole device in both directions (2026-11-16: 300 bytes at 500MAX and 2000 bytes at 2000MAX, both directions, all bytes intact; SwiftARDOP reached 8PSK.2000 sending and decoded ardopcf's 16QAM.500).
+
+## Classic-path fixes in the experimental tree (triage)
+
+Phil's experimental commits (`8f6ebc5`…`48f2ae5`) also fix bugs in the
+*classic* routines.  These are bug fixes, not protocol changes, so the rule
+is: adopt a fix when it corrects 1.0.2.9 classic behaviour without changing
+what goes on the air for a correct peer; leave experimental-mode and Windows
+threading changes alone.  About 300 dated changes touch the classic files
+(`ARDOPprotocol.vb` 150, `DemodulateDecode12K.vb` 75, `FrameInfo.vb` 38,
+`HostInterfaceNoIPWorks.vb` 29, `EncodeModulate.vb` 12, `Globals.vb` 3);
+most belong to guarded calling, OFDM, negotiation, final CW and scan hold.
+
+| Upstream change | Classic? | Status in SwiftARDOP |
+|---|---|---|
+| 2026-10-10 IRS ConAck: initialise data modes before queuing the ACK | Yes, bug | **Adopted** (see deviations) |
+| 2026-10-18 `MinimalDistanceFrameType` non-matching branches use the winning distances | Yes, bug | **Adopted** |
+| 2026-10-10 First FEC data frame after the automatic ID uses the 600 baud modulator | Yes, bug | Already correct by construction (modulator chosen from the frame type) |
+| 2026-10-26 Retry the latest 200 ms after a false leader | No (`LabCapture.ReliableActive`) | Not applicable |
+| 2026-10-12 Periodic ID must not wait for PTT while holding the receive lock | Windows threading | Not applicable (no locks) |
+| Remaining ~295 | — | **Open: triage before the first release** |
 
 ## Upstream watch items
 

@@ -19,4 +19,7 @@ public enum ARDOP {
     /// ARSFI/ARDOP commit this port is synced to.  Keep in step with
     /// PORTING.md.
     public static let upstreamCommit = "bc11cb3"
+    /// Reported by the host VERSION command: the ARDOP_Win release this
+    /// port follows, then the port's own revision.
+    public static let version = "1.0.2.9-swift.1"
 }

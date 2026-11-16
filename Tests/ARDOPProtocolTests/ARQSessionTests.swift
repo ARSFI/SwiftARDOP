@@ -32,6 +32,9 @@ struct ARQSessionTests {
         #expect(link.a.hostEvents.contains(.connected(remoteCallsign: "W1XYZ", bandwidth: 500)))
         #expect(link.b.hostEvents.contains(.connected(remoteCallsign: "K1ABC", bandwidth: 500)))
         #expect(link.b.hostEvents.contains(.target("W1XYZ")))
+        // The answering station ACKs the first ConAck (fix adopted from 1.0.3.0),
+        // so the caller sends its ConAck exactly once.
+        #expect(link.a.transmitted.filter { $0 == 0x3A }.count == 1, "A sent \(link.a.transmitted.map { String($0, radix: 16) })")
 
         let delivered = link.run(seconds: 180) { $0.b.receivedARQData.count >= message.count }
         #expect(delivered, "B got \(link.b.receivedARQData.count) of \(message.count); A sent \(link.a.transmitted.map { String($0, radix: 16) })")

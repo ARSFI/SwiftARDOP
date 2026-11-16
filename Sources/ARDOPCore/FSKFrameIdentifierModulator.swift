@@ -90,6 +90,12 @@ public enum ARDOPFSKFrameIdentifierModulator {
         return ARDOPFSKTransmitFilter.filter500Hz(rawSamples)
     }
 
+    /// Upstream `ModTwoToneTest`: 250 leader symbols (5 s), unfiltered, used
+    /// to set the transmitter's drive level.
+    public static func twoToneTest() -> [Int32] {
+        leader(leaderSymbols: 250)
+    }
+
     private static func leader(leaderSymbols: Int) -> [Int32] {
         guard leaderSymbols > 0 else { return [] }
         var samples: [Int32] = []

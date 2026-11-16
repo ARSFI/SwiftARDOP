@@ -34,8 +34,7 @@ struct SimulatedStation {
         for action in actions {
             switch action {
             case .transmit(let frame):
-                let transmission = try! ARDOPTransmitter.prepare(encodedFrame: frame.encoded, leaderSymbols: frame.leaderSymbols)
-                playback = transmission.samples
+                playback = try! ARDOPTransmitter.waveform(for: frame)
                 transmitted.append(frame.frameType)
                 playbackStartedThisBlock = true
             case .host(let event):

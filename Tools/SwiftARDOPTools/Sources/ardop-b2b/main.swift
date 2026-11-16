@@ -19,6 +19,9 @@
 //        One SwiftARDOP station.  With a target it calls, sends `bytes` of
 //        the harness pattern and disconnects; without one it answers and
 //        reports what it received.  Used against ardopcf.
+//    ardop-b2b hostpeer <device> <mycall>
+//        Answering station driven only through ARDOPHostInterface command
+//        lines (CAPTURE, PLAYBACK, CODEC TRUE, …), as a host would.
 //        kinds: conreq <my> <target> <bw e.g. 500M>; ping <my> <target>; id <call> <grid>;
 //               conack <typeHex> <leaderMs> <sessionHex>; pingack <sn> <quality>;
 //               ack <quality> <sessionHex>; nak <quality> <sessionHex>; short <typeHex> <sessionHex>
@@ -260,9 +263,61 @@ func run(_ arguments: [String]) throws {
         semaphore.wait()
         exit(result)
 
+    case ("hostpeer", 3):
+        let semaphore = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var result = Int32(1)
+        Task {
+            result = await runHostPeer(device: arguments[1], callsign: arguments[2])
+            semaphore.signal()
+        }
+        semaphore.wait()
+        exit(result)
+
     default:
         throw HarnessError.usage
     }
+}
+
+/// An answering station configured and run purely through host command lines.
+func runHostPeer(device: String, callsign: String) async -> Int32 {
+    let host = ARDOPHostInterface()
+    await host.start()
+    let start = Date()
+    func stamp() -> String { String(format: "%7.2f", Date().timeIntervalSince(start)) }
+    final class State: @unchecked Sendable {
+        let lock = NSLock()
+        var received: [UInt8] = []
+        var disconnected = false
+        func update(_ change: (State) -> Void) { lock.lock(); change(self); lock.unlock() }
+        func read<T>(_ value: (State) -> T) -> T { lock.lock(); defer { lock.unlock() }; return value(self) }
+    }
+    let state = State()
+    Task {
+        for await line in host.lines where !line.hasPrefix("BUFFER") && !line.hasPrefix("PTT") {
+            print("\(stamp()) host< \(line)")
+            if line == "DISCONNECTED" { state.update { $0.disconnected = true } }
+        }
+    }
+    Task {
+        for await item in host.data {
+            print("\(stamp()) data< \(item.tag.rawValue) \(item.bytes.count) bytes")
+            if item.tag == .arq { state.update { $0.received += item.bytes } }
+        }
+    }
+    for command in ["INITIALIZE", "CAPTURE \(device)", "PLAYBACK \(device)", "PROTOCOLMODE ARQ", "MYCALL \(callsign)",
+                    "GRIDSQUARE FM19", "ARQBW 500MAX", "DRIVELEVEL 90", "LISTEN TRUE", "CODEC TRUE"] {
+        print("\(stamp()) host> \(command)")
+        await host.execute(command)
+    }
+    let deadline = Date().addingTimeInterval(600)
+    while Date() < deadline, !state.read({ $0.disconnected }) {
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+    try? await Task.sleep(for: .seconds(2))
+    await host.execute("CODEC FALSE")
+    let received = state.read { $0.received }
+    print("PEER RESULT disconnected=\(state.read { $0.disconnected }) received=\(received.count) hex=\(hexString(Array(received.prefix(16))))")
+    return received.isEmpty ? 1 : 0
 }
 
 /// The byte pattern both the harness and the ardopcf script use.

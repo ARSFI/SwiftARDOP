@@ -36,7 +36,7 @@ public enum ARDOPPSKModulator {
     /// Upstream `ModPSK` / `ModQAM`: leader, 4FSK frame type, one reference
     /// symbol per carrier, then differentially encoded data symbols, through
     /// the transmit filter for the frame's bandwidth.
-    public static func modulate(encodedFrame: [UInt8], leaderSymbols: Int) throws -> [Int32] {
+    public static func modulate(encodedFrame: [UInt8], leaderSymbols: Int, trailerLengthMs: Int = ARDOPFSKTransmitFilter.defaultTrailerLengthMs) throws -> [Int32] {
         guard let frameType = encodedFrame.first, let descriptor = ARDOPFrameCatalog.descriptor(for: frameType),
               descriptor.isDataFrame, descriptor.baud == 100, descriptor.modulation != .fsk4 else {
             throw Error.unsupportedFrameType(encodedFrame.first ?? 0)
@@ -146,10 +146,10 @@ public enum ARDOPPSKModulator {
         }
 
         switch carriers {
-        case 1: return ARDOPFSKTransmitFilter.filter200Hz(samples)
-        case 2: return ARDOPFSKTransmitFilter.filter500Hz(samples)
-        case 4: return ARDOPFSKTransmitFilter.filter1000Hz(samples)
-        default: return ARDOPFSKTransmitFilter.filter2000Hz(samples)
+        case 1: return ARDOPFSKTransmitFilter.filter200Hz(samples, trailerLengthMs: trailerLengthMs)
+        case 2: return ARDOPFSKTransmitFilter.filter500Hz(samples, trailerLengthMs: trailerLengthMs)
+        case 4: return ARDOPFSKTransmitFilter.filter1000Hz(samples, trailerLengthMs: trailerLengthMs)
+        default: return ARDOPFSKTransmitFilter.filter2000Hz(samples, trailerLengthMs: trailerLengthMs)
         }
     }
 

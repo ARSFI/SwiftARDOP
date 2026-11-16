@@ -25,12 +25,23 @@ import Foundation
 /// A frame the engine wants on the air.  Upstream modulates at this point;
 /// the audio layer does it here (`ARDOPTransmitter.prepare(encodedFrame:)`).
 public struct ARDOPOutgoingFrame: Sendable, Equatable {
-    /// Frame type, type XOR session ID, then the body.
+    /// Frame type, type XOR session ID, then the body (empty for the two-tone test).
     public let encoded: [UInt8]
     /// Leader length in milliseconds (a multiple of 20).
     public let leaderMs: Int
+    /// SENDID with CWID on: the text keyed in FSK Morse after the ID frame.
+    public var cwIdentification: String?
+    /// TWOTONETEST: 5 s of leader tones instead of a frame.
+    public var isTwoToneTest = false
 
-    public var frameType: UInt8 { encoded[0] }
+    public init(encoded: [UInt8], leaderMs: Int, cwIdentification: String? = nil, isTwoToneTest: Bool = false) {
+        self.encoded = encoded
+        self.leaderMs = leaderMs
+        self.cwIdentification = cwIdentification
+        self.isTwoToneTest = isTwoToneTest
+    }
+
+    public var frameType: UInt8 { encoded.first ?? 0 }
     public var leaderSymbols: Int { leaderMs / 20 }
 }
 
@@ -115,8 +126,16 @@ public struct ARDOPEngineSettings: Sendable, Equatable {
     public var fecMode = "4PSK.500.100"
     public var fecRepeats = 2
     public var fecIdentification = true
-    /// `MCB.TuningRange`; 0 selects the FM-only 600 baud ladder.
+    /// `MCB.TuningRange` (0, 50, 100, 150, 200 Hz); 0 selects the FM-only 600 baud ladder.
     public var tuningRange = 100
+    /// `MCB.Squelch`, 1…10 dB.
+    public var squelch = 5
+    /// `MCB.SlowCPU`: leader search advances two symbols per attempt.
+    public var slowCPU = false
+    /// `MCB.TrailerLength`, 0…200 ms in 20 ms steps.
+    public var trailerLengthMs = 0
+    /// `MCB.CWID`: SENDID adds FSK Morse after the ID frame.
+    public var cwIdentification = true
     public init() {}
 }
 
@@ -137,7 +156,9 @@ public struct ARDOPARQEngine: Sendable {
         var measuredRoundTripMs = 0
     }
 
-    public var settings: ARDOPEngineSettings
+    public var settings: ARDOPEngineSettings {
+        didSet { applyReceiverSettings() }
+    }
     /// Upstream `objBusy`; fed with capture in DISC.
     public var busyDetector = ARDOPBusyDetector()
     private var busyHistory: ARDOPBusyHistory { busyDetector.history }
@@ -229,6 +250,16 @@ public struct ARDOPARQEngine: Sendable {
         self.settings = settings
         self.random = randomSeed
         connection.calculatedLeaderMs = settings.leaderLengthMs
+        applyReceiverSettings()
+    }
+
+    /// Pushes the MCB values the receiver reads (squelch, tuning range,
+    /// slow CPU, leader length).
+    private mutating func applyReceiverSettings() {
+        receiver.settings.leader.squelch = settings.squelch
+        receiver.settings.leader.tuningRange = settings.tuningRange
+        receiver.settings.leader.slowCPU = settings.slowCPU
+        receiver.settings.leaderLengthMs = settings.leaderLengthMs
     }
 
     public var isConnected: Bool { connected }
@@ -372,6 +403,33 @@ public struct ARDOPARQEngine: Sendable {
         repeatCount = 1
         pingRepeats = repeats
         pingRepeating = true
+        return drain()
+    }
+
+    /// `PROTOCOLMODE ARQ|FEC`: upstream sets DISC on any mode change.
+    public mutating func setProtocolMode(_ mode: ARDOPProtocolMode) -> [ARDOPEngineAction] {
+        settings.protocolMode = mode
+        setState(.disc)
+        return drain()
+    }
+
+    /// `SENDID` (DISC only; upstream `Main.SendID`): the ID frame, optionally
+    /// followed by CW, and an IDF report to the host.  Upstream substitutes
+    /// "NO-GS" when no grid square is set.
+    public mutating func sendIdentification(now: TimeInterval) -> [ARDOPEngineAction] {
+        guard state == .disc, !isPlaying,
+              let encoded = try? ARDOPControlFrameEncoder.identification(callsign: settings.callsign, gridSquare: settings.gridSquare ?? "NO-GS") else { return drain() }
+        actions.append(.data(.identification, Array(" \(settings.callsign):[\(settings.gridSquare ?? "NO-GS")] ".utf8)))
+        var outgoing = frame(encoded, leaderMs: 0)
+        if settings.cwIdentification { outgoing.cwIdentification = "DE " + settings.callsign }
+        sendFrame(outgoing, delayMs: 0, now: now)
+        return drain()
+    }
+
+    /// `TWOTONETEST` (DISC only): five seconds of leader tones for setting drive level.
+    public mutating func twoToneTest(now: TimeInterval) -> [ARDOPEngineAction] {
+        guard state == .disc, !isPlaying else { return drain() }
+        sendFrame(ARDOPOutgoingFrame(encoded: [], leaderMs: 0, isTwoToneTest: true), delayMs: 0, now: now)
         return drain()
     }
 
@@ -679,13 +737,17 @@ public struct ARDOPARQEngine: Sendable {
                 connection.sessionBandwidth = Self.bandwidth(ofConAck: frameType)
                 calculateOptimumLeader(reportedReceivedMs: 10 * Int(data.first ?? 0))
                 connection.sessionIdentifier = pendingSessionIdentifier
+                // Upstream fix adopted from 1.0.3.0 (8f6ebc5, 2026-10-10): initialise the
+                // data modes *before* queuing the ACK.  Initialising clears the pending
+                // frame, and in 1.0.2.9 it came after the ACK, cancelling it and forcing
+                // the caller to repeat its ConAck on every incoming call.
+                initializeFrameData()
                 sendACK(quality: lastReceivedQuality, now: now)
                 connected = true
                 pending = false
                 irsPendingTimeoutAt = nil
                 host(.connected(remoteCallsign: connection.remoteCallsign, bandwidth: connection.sessionBandwidth))
                 host(.status("ARQ CONNECTION FROM \(connection.remoteCallsign): SESSION BW = \(connection.sessionBandwidth) HZ"))
-                initializeFrameData()
                 timeoutTrip = now
                 subState = .irsData
                 lastARQDataFrameToHost = -1

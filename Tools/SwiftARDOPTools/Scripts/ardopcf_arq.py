@@ -124,7 +124,8 @@ def run_ardopcf_calls(args, logdir):
         host.send(f"ARQTIMEOUT {args.timeout}")
     try:
         env = dict(os.environ, ARDOP_B2B_RECORD=os.path.join(logdir, "swift_capture.wav"))
-        peer = subprocess.Popen([args.tool, "peer", args.uid, "K1ABC"], stdout=subprocess.PIPE, text=True, env=env)
+        command = [args.tool, "hostpeer", args.device, "K1ABC"] if args.hostpeer else [args.tool, "peer", args.uid, "K1ABC"]
+        peer = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env=env)
         time.sleep(3)
         host.send_data(pattern(args.bytes))
         host.send("ARQCALL K1ABC 10")
@@ -161,6 +162,7 @@ def main():
     parser.add_argument("--bw", default="500MAX")
     parser.add_argument("--only", choices=["swift-calls", "ardopcf-calls"])
     parser.add_argument("--timeout", type=int, default=0, help="ARQTIMEOUT for ardopcf (0 = default)")
+    parser.add_argument("--hostpeer", action="store_true", help="drive the answering SwiftARDOP station through host command lines")
     parser.add_argument("--logdir", default="/tmp/ardop-arq")
     args = parser.parse_args()
     results = []
