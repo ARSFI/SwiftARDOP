@@ -17,17 +17,6 @@ struct ARDOPCoreTests {
         #expect(ARDOPCore.modemSampleRate == 12_000)
     }
 
-    @Test("Audio conversion maps the 48 kHz device stream to ARDOP's 12 kHz stream")
-    func audioSampleRateConversion() throws {
-        let input = (0 ..< 481).map(Float.init)
-        let downsampler = try ARDOPSampleRateConverter(inputSampleRate: 48_000, outputSampleRate: 12_000)
-        #expect(downsampler.convert(input) == stride(from: Float.zero, through: 480, by: 4).map { $0 })
-
-        let upsampler = try ARDOPSampleRateConverter(inputSampleRate: 12_000, outputSampleRate: 48_000)
-        #expect(upsampler.convert([0, 1]).count == 5)
-        #expect(upsampler.convert([0, 1]).last == 1)
-    }
-
     @Test("Test-vector resources are bundled")
     func vectorsBundled() throws {
         let url = try #require(Bundle.module.url(forResource: "Vectors", withExtension: nil))
@@ -256,6 +245,8 @@ struct ARDOPCoreTests {
         #expect(await modem.state == .offline)
         let actions = await modem.start()
         #expect(actions.contains(.host(.newState(.disc))))
+        var iterator = modem.events.makeAsyncIterator()
+        #expect(await iterator.next() == .host(.newState(.disc)))
         #expect(await modem.state == .disc)
         let transmission = try await modem.prepareTransmission(frameType: 0x48, payload: [0x41], sessionIdentifier: 0x5A)
         #expect(!transmission.samples.isEmpty)

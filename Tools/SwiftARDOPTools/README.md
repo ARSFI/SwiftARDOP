@@ -18,6 +18,9 @@ ardop-b2b decode <in.wav> <sessionHex>      # exhaustive frame-ID search (test a
 ardop-b2b stream <in.wav> [sessionHex]      # streaming receiver, 100 ms blocks; session => connected
 ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
 ardop-b2b control <kind> <args...> <leaderSymbols> <out.wav>
+ardop-b2b devices                                   # CoreAudio devices and UIDs
+ardop-b2b session <deviceUID> [bytes] [bandwidth]   # two SwiftARDOP modems on one device
+ardop-b2b peer <deviceUID> <mycall> [target bytes] [bandwidth]   # one station, for ardopcf
     conreq <my> <target> <bw e.g. 500M|2000F> | ping <my> <target> | id <call> <grid>
     conack <typeHex> <leaderMs> <sessionHex> | pingack <sn> <quality>
     ack <quality> <sessionHex> | nak <quality> <sessionHex> | short <typeHex> <sessionHex>
@@ -81,3 +84,24 @@ truncates long debug lines, so for 8PSK.2000 and 16QAM.2000 only the logged
 prefix (about 676 bytes) of its payload can be compared in that direction.
 ardopcf reports quality 85 for SwiftARDOP's 4PSK and 68–71 for 8PSK/16QAM,
 the same figures it gives its own frames.  Still not covered: ARQ exchanges.
+
+## Real-time ARQ against ardopcf
+
+`Scripts/ardopcf_arq.py` runs ardopcf and an `ardop-b2b peer` on the same
+loopback device.  BlackHole 2ch mixes every output into its input, so the
+two programs share one "radio channel"; each ignores its own audio while it
+transmits.  It runs SwiftARDOP-calls-ardopcf and ardopcf-calls-SwiftARDOP,
+driving ardopcf through its host TCP ports (18525/18526), and compares the
+delivered bytes.  `ARDOP_B2B_RECORD=file.wav` makes the peer record
+everything it captures, for offline decoding with `ardopcf --decodewav` or
+`ardop-b2b stream`.
+
+```bash
+Scripts/ardopcf_arq.py --bytes 2000 --bw 2000MAX
+```
+
+2026-11-16: both directions MATCH at 300 bytes/500MAX and 2000 bytes/2000MAX.
+The first live run exposed a real bug that the WAV harness could not: the
+resampler held back the final ~50 ms of every transmission, clipping the
+last header symbols of short frames.  Transmissions are now flushed with
+end-of-stream.

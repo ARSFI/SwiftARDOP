@@ -10,12 +10,23 @@
 //    ardop-b2b stream <in.wav> [sessionHex]
 //    ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
 //    ardop-b2b control <kind> <args...> <leaderSymbols> <out.wav>
+//    ardop-b2b devices
+//    ardop-b2b session <deviceUID> [bytes] [bandwidth e.g. 500MAX]
+//        Two SwiftARDOP modems in this process on one shared audio device
+//        (BlackHole 2ch mixes every output into its input): K1ABC calls
+//        W1XYZ, sends `bytes`, then disconnects.
+//    ardop-b2b peer <deviceUID> <mycall> [target bytes] [bandwidth]
+//        One SwiftARDOP station.  With a target it calls, sends `bytes` of
+//        the harness pattern and disconnects; without one it answers and
+//        reports what it received.  Used against ardopcf.
 //        kinds: conreq <my> <target> <bw e.g. 500M>; ping <my> <target>; id <call> <grid>;
 //               conack <typeHex> <leaderMs> <sessionHex>; pingack <sn> <quality>;
 //               ack <quality> <sessionHex>; nak <quality> <sessionHex>; short <typeHex> <sessionHex>
 //
 
 import ARDOP
+import ARDOPAudio
+import ARDOPProtocol
 import Foundation
 
 enum HarnessError: Error, CustomStringConvertible {
@@ -31,6 +42,9 @@ enum HarnessError: Error, CustomStringConvertible {
                    ardop-b2b stream <in.wav> [sessionHex]   (streaming receiver; session => connected)
                    ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
                    ardop-b2b control <kind> <args...> <leaderSymbols> <out.wav>
+                   ardop-b2b devices
+                   ardop-b2b session <deviceUID> [bytes] [bandwidth]
+                   ardop-b2b peer <deviceUID> <mycall> [target bytes] [bandwidth]
             """
         case .invalidHex(let text): return "invalid hex: \(text)"
         case .unsupportedWAV(let reason): return "unsupported WAV: \(reason)"
@@ -215,9 +229,202 @@ func run(_ arguments: [String]) throws {
         try writeWAV(silence + transmission.samples + silence, to: out)
         print(String(format: "wrote type=0x%02X bytes=%@ samples=%d", encoded[0], hexString(encoded), transmission.samples.count))
 
+    case ("devices", 1):
+        for device in ARDOPAudioDevices.all() {
+            print("\(device.name) | uid=\(device.uid) | in=\(device.inputChannels) out=\(device.outputChannels) | \(Int(device.nominalSampleRate)) Hz")
+        }
+
+    case ("session", 2), ("session", 3), ("session", 4):
+        let semaphore = DispatchSemaphore(value: 0)
+        let uid = arguments[1]
+        let count = arguments.count > 2 ? Int(arguments[2]) ?? 500 : 500
+        let bandwidth = arguments.count > 3 ? ARDOPConnectBandwidth(arguments[3]) ?? .init(hertz: 500, mode: .maximum) : .init(hertz: 500, mode: .maximum)
+        nonisolated(unsafe) var result = Int32(1)
+        Task {
+            result = await runSession(deviceUID: uid, byteCount: count, bandwidth: bandwidth)
+            semaphore.signal()
+        }
+        semaphore.wait()
+        exit(result)
+
+    case ("peer", 3), ("peer", 5), ("peer", 6):
+        let semaphore = DispatchSemaphore(value: 0)
+        let target = arguments.count >= 5 ? arguments[3] : nil
+        let count = arguments.count >= 5 ? Int(arguments[4]) ?? 0 : 0
+        let bandwidth = arguments.count == 6 ? ARDOPConnectBandwidth(arguments[5]) ?? .init(hertz: 500, mode: .maximum) : .init(hertz: 500, mode: .maximum)
+        nonisolated(unsafe) var result = Int32(1)
+        Task {
+            result = await runPeer(deviceUID: arguments[1], callsign: arguments[2], target: target, byteCount: count, bandwidth: bandwidth)
+            semaphore.signal()
+        }
+        semaphore.wait()
+        exit(result)
+
     default:
         throw HarnessError.usage
     }
+}
+
+/// The byte pattern both the harness and the ardopcf script use.
+func harnessPattern(_ count: Int) -> [UInt8] {
+    (0 ..< count).map { UInt8(truncatingIfNeeded: $0 &* 131 &+ 7) }
+}
+
+/// One station against an external peer (ardopcf).  Returns an exit status.
+func runPeer(deviceUID: String, callsign: String, target: String?, byteCount: Int, bandwidth: ARDOPConnectBandwidth) async -> Int32 {
+    var settings = ARDOPEngineSettings()
+    settings.callsign = callsign
+    settings.gridSquare = "FM19"
+    settings.arqBandwidth = bandwidth
+    let modem = ARDOPModem(settings: settings)
+    let start = Date()
+    func stamp() -> String { String(format: "%7.2f", Date().timeIntervalSince(start)) }
+
+    final class Log: @unchecked Sendable {
+        let lock = NSLock()
+        var received: [UInt8] = []
+        var disconnected = false
+        var connected = false
+        func update(_ change: (Log) -> Void) { lock.lock(); change(self); lock.unlock() }
+        func read<T>(_ value: (Log) -> T) -> T { lock.lock(); defer { lock.unlock() }; return value(self) }
+    }
+    let log = Log()
+    Task {
+        for await event in modem.events {
+            switch event {
+            case .host(.buffer): continue
+            case .host(let host):
+                print("\(stamp()) \(callsign) \(host.hostText)")
+                if host == .disconnected { log.update { $0.disconnected = true } }
+                if case .connected = host { log.update { $0.connected = true } }
+            case .data(let tag, let bytes):
+                print("\(stamp()) \(callsign) data \(tag.rawValue) \(bytes.count) bytes")
+                if tag == .arq { log.update { $0.received += bytes } }
+            case .ptt(let on):
+                print("\(stamp()) \(callsign) PTT \(on ? "ON" : "OFF")")
+            }
+        }
+    }
+    // ARDOP_B2B_RECORD=path.wav records everything this station captures.
+    final class Recorder: @unchecked Sendable {
+        let lock = NSLock()
+        var samples: [Int32] = []
+        func add(_ block: [Int32]) { lock.lock(); samples += block; lock.unlock() }
+    }
+    let recordPath = ProcessInfo.processInfo.environment["ARDOP_B2B_RECORD"]
+    let recorder = Recorder()
+    if recordPath != nil { await modem.setCaptureTap { recorder.add($0) } }
+    do {
+        try await modem.start(captureDeviceUID: deviceUID, playbackDeviceUID: deviceUID)
+    } catch {
+        print("audio start failed: \(error)")
+        return 1
+    }
+    defer {
+        if let recordPath { try? writeWAV(recorder.samples, to: recordPath) }
+    }
+    let deadline = Date().addingTimeInterval(Double(byteCount) / 10 + 240)
+    if let target {
+        await modem.send(harnessPattern(byteCount))
+        await modem.connect(to: target, repeats: 10)
+        var disconnectSent = false
+        while Date() < deadline, !log.read({ $0.disconnected }) {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !disconnectSent, log.read({ $0.connected }), await modem.state == .idle {
+                print("\(stamp()) \(callsign) host DISCONNECT")
+                _ = await modem.disconnect()
+                disconnectSent = true
+            }
+        }
+    } else {
+        print("\(stamp()) \(callsign) listening")
+        while Date() < deadline, !log.read({ $0.disconnected }) {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+    try? await Task.sleep(for: .seconds(2))
+    await modem.stop()
+    let received = log.read { $0.received }
+    print("PEER RESULT disconnected=\(log.read { $0.disconnected }) received=\(received.count) hex=\(hexString(Array(received.prefix(16))))")
+    if target == nil {
+        return received.isEmpty ? 1 : 0
+    }
+    return log.read { $0.disconnected } ? 0 : 1
+}
+
+/// Two modems sharing one audio device.  Returns a process exit status.
+func runSession(deviceUID: String, byteCount: Int, bandwidth: ARDOPConnectBandwidth) async -> Int32 {
+    func settings(_ call: String) -> ARDOPEngineSettings {
+        var settings = ARDOPEngineSettings()
+        settings.callsign = call
+        settings.gridSquare = "FM19"
+        settings.arqBandwidth = bandwidth
+        return settings
+    }
+    let caller = ARDOPModem(settings: settings("K1ABC"))
+    let answerer = ARDOPModem(settings: settings("W1XYZ"))
+    let start = Date()
+    func stamp() -> String { String(format: "%7.2f", Date().timeIntervalSince(start)) }
+    let message = harnessPattern(byteCount)
+
+    final class Received: @unchecked Sendable {
+        let lock = NSLock()
+        var bytes: [UInt8] = []
+        var disconnected = 0
+        func add(_ data: [UInt8]) { lock.lock(); bytes += data; lock.unlock() }
+        func noteDisconnect() { lock.lock(); disconnected += 1; lock.unlock() }
+        var snapshot: (Int, Int) { lock.lock(); defer { lock.unlock() }; return (bytes.count, disconnected) }
+        var all: [UInt8] { lock.lock(); defer { lock.unlock() }; return bytes }
+    }
+    let received = Received()
+
+    for (name, modem) in [("K1ABC", caller), ("W1XYZ", answerer)] {
+        Task {
+            for await event in modem.events {
+                switch event {
+                case .host(.buffer):
+                    continue
+                case .host(let host):
+                    print("\(stamp()) \(name) \(host.hostText)")
+                    if host == .disconnected { received.noteDisconnect() }
+                case .data(let tag, let bytes):
+                    print("\(stamp()) \(name) data \(tag.rawValue) \(bytes.count) bytes")
+                    if name == "W1XYZ", tag == .arq { received.add(bytes) }
+                case .ptt(let on):
+                    print("\(stamp()) \(name) PTT \(on ? "ON" : "OFF")")
+                }
+            }
+        }
+    }
+
+    do {
+        try await caller.start(captureDeviceUID: deviceUID, playbackDeviceUID: deviceUID)
+        try await answerer.start(captureDeviceUID: deviceUID, playbackDeviceUID: deviceUID)
+    } catch {
+        print("audio start failed: \(error)")
+        return 1
+    }
+    await caller.send(message)
+    await caller.connect(to: "W1XYZ", repeats: 5)
+
+    let deadline = Date().addingTimeInterval(Double(byteCount) / 10 + 120)
+    var disconnectSent = false
+    while Date() < deadline {
+        try? await Task.sleep(for: .milliseconds(200))
+        let (got, disconnects) = received.snapshot
+        if got >= byteCount, !disconnectSent, await caller.state == .idle {
+            print("\(stamp()) K1ABC host DISCONNECT")
+            _ = await caller.disconnect()
+            disconnectSent = true
+        }
+        if disconnects >= 2 { break }
+    }
+    try? await Task.sleep(for: .seconds(1))
+    await caller.stop()
+    await answerer.stop()
+    let ok = received.all == message
+    print(ok ? "SESSION OK: \(byteCount) bytes delivered intact" : "SESSION FAILED: W1XYZ received \(received.snapshot.0) of \(byteCount) bytes")
+    return ok ? 0 : 1
 }
 
 do {

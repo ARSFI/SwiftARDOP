@@ -23,7 +23,7 @@ import PackageDescription
 let package = Package(
     name: "SwiftARDOP",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v15)
     ],
     products: [
         .library(

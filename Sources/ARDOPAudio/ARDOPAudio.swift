@@ -3,63 +3,34 @@
 //  ARDOPAudio
 //
 //  CoreAudio capture and playback for the modem: device selection by
-//  CoreAudio UID, 48 kHz device rate ↔ 12 kHz modem rate, and lock-free
-//  hand-off between the real-time audio thread and the modem.
+//  CoreAudio UID, device rate ↔ 12 kHz conversion, drive level, and
+//  lock-free hand-off between the real-time audio threads and the modem.
 //
-//  Real-time rule: nothing called from the audio callback may allocate,
-//  lock, or touch an actor.
+//  Real-time rule: nothing called from an audio callback allocates, locks,
+//  or touches an actor.  Callbacks only copy between the device and
+//  `ARDOPAudioRingBuffer`s; conversion and gain run on the caller's side.
 //
-//  Replaces ARDOP_Win/WasapiAudio.vb, WasapiNative.vb, DirectSoundAudio.vb.
+//  Replaces ARDOP_Win's DirectSound code in Main.vb (1.0.2.9).  Upstream
+//  opens the sound card at 12 kHz and lets Windows convert; CoreAudio
+//  devices run at their own rate, so conversion happens here.
 //
 
 import Foundation
 
-/// Audio settings shared by capture and playback.
 public enum ARDOPAudio {
-    /// Device-side sample rate; converted to `ARDOPCore.modemSampleRate`.
-    public static let deviceSampleRate = 48_000
-    public static let modemSampleRate = 12_000
-}
+    public static let modemSampleRate = 12_000.0
 
-/// Converts mono PCM sample blocks between a device rate and ARDOP's 12 kHz rate.
-///
-/// Conversion is deliberately isolated from the real-time audio callback. An input
-/// tap should hand off its PCM block to a worker, which can call this value-type
-/// converter before passing modem samples to the protocol layer.
-public struct ARDOPSampleRateConverter: Sendable {
-    public enum Error: Swift.Error, Equatable, Sendable {
-        case invalidSampleRate
-    }
+    /// Upstream `MCB.DriveLevel` default.
+    public static let defaultDriveLevel = 90
 
-    public let inputSampleRate: Double
-    public let outputSampleRate: Double
-
-    public init(inputSampleRate: Double, outputSampleRate: Double) throws {
-        guard inputSampleRate.isFinite, outputSampleRate.isFinite,
-              inputSampleRate > 0, outputSampleRate > 0 else {
-            throw Error.invalidSampleRate
-        }
-        self.inputSampleRate = inputSampleRate
-        self.outputSampleRate = outputSampleRate
-    }
-
-    /// Converts one complete mono block with linear interpolation.
+    /// Linear gain for an ARDOP_Win drive level (0…100).
     ///
-    /// This preserves the first and last source samples, making it suitable for
-    /// deterministic vector tests. The live CoreAudio adapter will retain overlap
-    /// between blocks before using this conversion path.
-    public func convert(_ input: [Float]) -> [Float] {
-        guard input.count > 1 else { return input }
-        guard inputSampleRate != outputSampleRate else { return input }
-
-        let outputCount = max(1, Int((Double(input.count - 1) * outputSampleRate / inputSampleRate).rounded(.down)) + 1)
-        let step = inputSampleRate / outputSampleRate
-        return (0 ..< outputCount).map { outputIndex in
-            let position = min(Double(outputIndex) * step, Double(input.count - 1))
-            let lowerIndex = Int(position.rounded(.down))
-            let upperIndex = min(lowerIndex + 1, input.count - 1)
-            let fraction = Float(position - Double(lowerIndex))
-            return input[lowerIndex] + (input[upperIndex] - input[lowerIndex]) * fraction
-        }
+    /// Upstream sets DirectSound `Volume = Min(-5000 + 50 * DriveLevel, 0)`
+    /// in hundredths of a dB, i.e. an attenuation of 50 − 0.5 × level dB:
+    /// level 100 is full scale, 90 is −5 dB, 0 is −50 dB.  This is
+    /// logarithmic, unlike ardopcf's linear drive level.
+    public static func driveGain(level: Int) -> Float {
+        let hundredthsOfDecibel = min(-5_000 + 50 * level, 0)
+        return Float(pow(10, Double(hundredthsOfDecibel) / 2_000))
     }
 }
