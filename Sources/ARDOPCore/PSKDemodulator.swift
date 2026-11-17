@@ -124,8 +124,10 @@ public enum ARDOPPSKDemodulator {
     /// Upstream `CorrectPhaseForTuningOffset`: removes a residual frequency
     /// offset by subtracting the average distance of each phase from its
     /// nearest constellation point, with a linear ramp when both the first
-    /// and last quarters qualify.  Upstream tests the *sum* of offsets in the
-    /// first quarter against the length, not the count; mirrored.
+    /// and last quarters have enough usable symbols.  1.0.2.9 tested the
+    /// signed *sum* of the first quarter's offsets, which disabled drift
+    /// correction whenever the offset was negative; the count test is the
+    /// upstream fix adopted from 1.0.3.0 (`8f6ebc5`, 2026-10-10).
     static func correctPhaseForTuningOffset(_ phases: inout [Int16], modulation: ARDOPModulation) {
         let pskMode = modulation == .psk4 ? 4 : 8
         let margin = 2_793 / pskMode
@@ -159,7 +161,7 @@ public enum ARDOPPSKDemodulator {
             if phase > 3_142 { phase -= 6_284 } else if phase < -3_142 { phase += 6_284 }
             return Int16(clamping: phase)
         }
-        if beginning > count / 8, endCount > count / 8 {
+        if beginningCount > count / 8, endCount > count / 8 {
             for index in 0 ..< count {
                 let ramp = Double(averageBeginning) * Double(count - index) / Double(count) + Double(averageEnd) * Double(index) / Double(count)
                 phases[index] = wrapped(Double(phases[index]) - ramp)

@@ -348,10 +348,12 @@ public struct ARDOPARQEngine: Sendable {
         return true
     }
 
-    /// `ABORT`: dirty disconnect.
+    /// `ABORT`: dirty disconnect.  Upstream fix adopted from 1.0.3.x
+    /// (2026-11-02): in ISS a frame that has not started playing is retired
+    /// at once instead of being sent after the abort.
     public mutating func abort(now: TimeInterval) -> [ARDOPEngineAction] {
         aborting = true
-        if state == .idle || state == .irs || state == .irsToISS { _ = nextARQFrame(now: now) }
+        if state == .idle || state == .irs || state == .irsToISS || (state == .iss && !isPlaying) { _ = nextARQFrame(now: now) }
         return drain()
     }
 
@@ -470,7 +472,8 @@ public struct ARDOPARQEngine: Sendable {
         } else {
             mode = .unconnected
         }
-        return .init(sessionMode: mode, lastARQSessionIdentifier: lastARQSessionIdentifier, restrictToISSFrames: state == .iss || state == .idle)
+        return .init(sessionMode: mode, lastARQSessionIdentifier: lastARQSessionIdentifier, restrictToISSFrames: state == .iss || state == .idle,
+                     awaitingConnectionAcknowledgement: state == .irs && subState == .irsConAck)
     }
 
     private mutating func handle(_ event: ARDOPFrameReceiver.Event, now: TimeInterval) {
@@ -1261,6 +1264,10 @@ public struct ARDOPARQEngine: Sendable {
 
     private mutating func nextARQFrame(now: TimeInterval) -> Bool {
         if aborting {
+            // Retire any unsent frame too (upstream 2026-11-02): clearing the
+            // data alone left a control frame pending that could play in DISC.
+            framePending = false
+            deferred = nil
             clearDataToSend()
             setState(.disc)
             aborting = false
@@ -1499,6 +1506,15 @@ public struct ARDOPARQEngine: Sendable {
 
     private mutating func setState(_ newState: ARDOPProtocolState) {
         guard state != newState else { return }
+        // Upstream fix adopted from 1.0.3.x (2026-10-30/31): every active ARQ
+        // session ends with an empty outbound queue.  Some paths (LISTEN, the
+        // pending-call timeout, a protocol-mode change) reached DISC without a
+        // purge, so old data could be sent on the next connection.  Purge only
+        // a non-empty queue so data already saved for RESTOREBUFFER survives.
+        if newState == .disc || newState == .offline, [.iss, .irs, .irsToISS, .idle].contains(state),
+           !dataToSend.isEmpty || !dataBeingSent.isEmpty {
+            clearDataToSend()
+        }
         state = newState
         switch newState {
         case .disc:
@@ -1531,7 +1547,14 @@ public struct ARDOPARQEngine: Sendable {
     // MARK: Timers
 
     private mutating func runTimers(now: TimeInterval) {
-        // Upstream waits up to 10 s for PTT to drop before identifying.
+        // Upstream waits up to 10 s for PTT to drop before identifying.  Fix
+        // adopted from 1.0.3.x (2026-10-13): a valid reply can arrive during
+        // that wait, so recheck that the timeout still applies before acting.
+        if let at = sendTimeoutAt, now >= at, !isPlaying || now - at >= 10,
+           !connected || now - timeoutTrip <= Double(settings.arqTimeout) {
+            sendTimeoutAt = nil
+            timeoutTriggered = false
+        }
         if let at = sendTimeoutAt, now >= at, !isPlaying || now - at >= 10 {
             sendTimeoutAt = nil
             sendIdentification(callsign: connection.localCallsign, leaderMs: connection.calculatedLeaderMs, delayMs: defaultDelayMs, now: now)

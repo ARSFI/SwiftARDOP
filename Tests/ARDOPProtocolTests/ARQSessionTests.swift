@@ -195,4 +195,30 @@ struct ARQSessionTests {
         let tail = Array(link.a.transmitted.suffix(2))
         #expect(tail == [0x30, 0x29], "ID then DISC: \(link.a.transmitted.map { String($0, radix: 16) })")
     }
+
+    @Test("LISTEN during a session ends it with an empty outbound queue (2026-10-30)")
+    func listenPurgesQueue() {
+        var link = connectedLink(payload(2_000, seed: 8))
+        #expect(link.a.engine.bufferedOutbound > 0)
+        link.a.apply(link.a.engine.setListen(true, now: link.time))
+        #expect(link.a.engine.state == .disc)
+        #expect(link.a.engine.bufferedOutbound == 0)
+        #expect(link.a.hostEvents.last(where: { if case .buffer = $0 { return true } else { return false } }) == .buffer(0))
+        // The purged data is still recoverable.
+        link.a.apply(link.a.engine.restoreBuffer())
+        #expect(link.a.engine.bufferedOutbound > 0)
+    }
+
+    @Test("ABORT in ISS retires a frame that has not started playing (2026-11-02)")
+    func abortRetiresQueuedFrame() {
+        var link = channel()
+        link.b.apply(link.b.engine.setListen(false))
+        // The ConReq is queued with a 100 ms delay; abort before it plays.
+        link.a.apply(link.a.engine.connect(to: "W1XYZ", repeats: 5, now: link.time))
+        link.a.apply(link.a.engine.abort(now: link.time))
+        #expect(link.a.engine.state == .disc)
+        _ = link.run(seconds: 5) { _ in false }
+        #expect(link.a.transmitted.isEmpty, "\(link.a.transmitted)")
+    }
 }
+

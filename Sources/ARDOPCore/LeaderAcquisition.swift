@@ -14,7 +14,8 @@
 //    time, deterministic in tests.
 //  - The minimal-distance decoder's non-matching branches compare the two
 //    *minimum* distances.  1.0.2.9 compared against the distance of the last
-//    candidate examined, which upstream fixed on 2026-10-18.
+//    candidate examined; upstream fixed the connected branch on 2026-10-18
+//    and SwiftARDOP applies the same fix to the pending branch.
 //
 
 import Foundation
@@ -312,11 +313,16 @@ public enum ARDOPFrameTypeDecoder {
         /// True in protocol states ISS and IDLE: only ACK, NAK, END, DISC,
         /// BREAK, ConRej and ConAck frames are candidates.
         public var restrictToISSFrames = false
+        /// True while the IRS waits for the caller's ConAck (state IRS,
+        /// substate IRSConAck): data frames cannot arrive, so they are not
+        /// candidates.  Upstream fix adopted from 1.0.3.x (2026-10-27).
+        public var awaitingConnectionAcknowledgement = false
 
-        public init(sessionMode: SessionMode = .unconnected, lastARQSessionIdentifier: UInt8 = 0xFF, restrictToISSFrames: Bool = false) {
+        public init(sessionMode: SessionMode = .unconnected, lastARQSessionIdentifier: UInt8 = 0xFF, restrictToISSFrames: Bool = false, awaitingConnectionAcknowledgement: Bool = false) {
             self.sessionMode = sessionMode
             self.lastARQSessionIdentifier = lastARQSessionIdentifier
             self.restrictToISSFrames = restrictToISSFrames
+            self.awaitingConnectionAcknowledgement = awaitingConnectionAcknowledgement
         }
     }
 
@@ -344,6 +350,7 @@ public enum ARDOPFrameTypeDecoder {
         var minimum1 = 5.0, minimum2 = 5.0, minimum3 = 5.0
         var type1: UInt8 = 0, type2: UInt8 = 0, type3: UInt8 = 0
         for candidate in candidates {
+            if context.awaitingConnectionAcknowledgement, ARDOPFrameCatalog.isDataFrame(candidate) { continue }
             let distance1 = ARDOPFSKDemodulator.decodeDistance(tonePointer: 0, toneMagnitudes: tones, frameType: candidate, identifier: 0)
             let distance2 = ARDOPFSKDemodulator.decodeDistance(tonePointer: 20, toneMagnitudes: tones, frameType: candidate, identifier: sessionIdentifier)
             let distance3 = ARDOPFSKDemodulator.decodeDistance(tonePointer: 20, toneMagnitudes: tones, frameType: candidate, identifier: alternateIdentifier)
@@ -379,8 +386,11 @@ public enum ARDOPFrameTypeDecoder {
                 }
                 return nil
             }
-            if minimum1 < minimum2, minimum1 < 0.3 { return Decision(frameType: type1, refreshesTuning: false) }
-            if minimum2 < minimum1, minimum2 < 0.3 { return Decision(frameType: type2, refreshesTuning: false) }
+            // Upstream fix adopted from 1.0.3.x (2026-10-26): a single
+            // disagreeing copy must not abort set-up as ConRejBusy/ConRejBW;
+            // a captured ConAck was misread as BUSY and ended a usable call.
+            if minimum1 < minimum2, minimum1 < 0.3, type1 != 0x2D, type1 != 0x2E { return Decision(frameType: type1, refreshesTuning: false) }
+            if minimum2 < minimum1, minimum2 < 0.3, type2 != 0x2D, type2 != 0x2E { return Decision(frameType: type2, refreshesTuning: false) }
             return nil
 
         case .connected:

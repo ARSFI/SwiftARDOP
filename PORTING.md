@@ -86,6 +86,7 @@ bytes, frame selection, timing or host-visible behaviour.
 | `ARDOPARQEngine` | `intRmtLeaderMeasure` (leader detect to frame type) is measured at capture-block granularity. | Upstream measures it on the capture thread at the same granularity. |
 | `ARDOPARQEngine.sendFrame` | A frame sent while another is playing is held and applied when playback ends, instead of blocking the caller as upstream's `SendFrame` does. | No threads to block; same order on the air. |
 | `ARDOPBusyDetector` | Power spectrum from Accelerate's DFT rather than `FFT.vb`. | Only magnitude ratios are used. |
+| Classic fixes from 1.0.3.x | Eight bug fixes from Phil's experimental tree are applied to the 1.0.2.9 baseline; see the triage section. | Bug fixes, not protocol changes. |
 | `ARDOPARQEngine` IRS `IRSConAck` | **Upstream fix adopted from 1.0.3.0** (`8f6ebc5`, 2026-10-10): the data modes are initialised *before* the ACK to the caller's ConAck is queued.  In 1.0.2.9 initialisation came after the ACK and cleared `blnFramePending`, cancelling it, so every incoming call cost one ConAck repeat (about 2.5–3 s). | A bug fix, not a protocol change: the caller's lost-ACK path is unchanged, and an immediate ACK is what an ardopcf IRS already sends to ARDOP_Win callers.  Phil applied the same reorder. |
 | `ARDOPHostInterface` | CAPTURE/PLAYBACK keep the parameter's case; CAPTUREDEVICES/PLAYBACKDEVICES list CoreAudio device names; RADIO*, DISPLAY, SETUPMENU, DEBUGLOG and CMDTRACE are not recognised; VERSION reports `SwiftARDOP_<ARDOP.version>`. | CoreAudio UIDs are case-sensitive and there are no DirectSound GUIDs; rig control is SwiftRigControl's job and MacWinlink owns the UI. |
 | `ARDOPHostInterface` | Command replies are emitted synchronously; engine events (NEWSTATE, BUFFER, PTT) arrive on the same line stream from the modem's event task, so their order relative to a reply is not fixed. | Upstream sends them from different threads with the same lack of ordering; hosts match replies by keyword. |
@@ -100,7 +101,6 @@ bytes, frame selection, timing or host-visible behaviour.
 | `DemodDecode4FSKConReq` | `Select Case bytFrameType ... Case 31` compares against decimal 31–34, so `intBW` is never set.  Callers derive bandwidth from the frame type instead. | Bandwidth taken from the frame type (`ARDOPConnectBandwidth(frameType:)`). |
 | `CheckValidCallsignSyntax` | Single-letter SSIDs omit `G`. | Mirrored. |
 | `DecodePSKData` / `Decode16QAMData` | Unlike `DemodDecode4FSKData`, these reset only when the frame type changes or when running from a "debug" path, so production ARDOP_Win does keep per-carrier memory ARQ (passed carriers plus phase/magnitude averaging) for PSK and 16QAM.  All decoders share one `bytLastDataFrameType`. | Mirrored in `ARDOPDataFrameMemory`. |
-| `CorrectPhaseForTuningOffset` | The ramp branch tests the *sum* of first-quarter offsets against the length instead of their count. | Mirrored. |
 | `ModPSK` / `ModQAM` | The sample buffer is dimensioned one sample longer than it is filled, so every PSK/QAM frame ends with one zero sample before the trailer. | Mirrored; it is on the air. |
 | `DemodDecode4FSKPing` / `PingACK` | Decoded only in DISC (and LISTEN on for Ping); `PENDING` sent to the host on ConReq/Ping frame type. | Gating belongs to the ARQ layer; the receiver reports every decode. |
 
@@ -120,22 +120,41 @@ ARQ against ardopcf: `Tools/SwiftARDOPTools/Scripts/ardopcf_arq.py` runs real-ti
 ## Classic-path fixes in the experimental tree (triage)
 
 Phil's experimental commits (`8f6ebc5`…`48f2ae5`) also fix bugs in the
-*classic* routines.  These are bug fixes, not protocol changes, so the rule
-is: adopt a fix when it corrects 1.0.2.9 classic behaviour without changing
-what goes on the air for a correct peer; leave experimental-mode and Windows
-threading changes alone.  About 300 dated changes touch the classic files
-(`ARDOPprotocol.vb` 150, `DemodulateDecode12K.vb` 75, `FrameInfo.vb` 38,
-`HostInterfaceNoIPWorks.vb` 29, `EncodeModulate.vb` 12, `Globals.vb` 3);
-most belong to guarded calling, OFDM, negotiation, final CW and scan hold.
+*classic* routines.  Rule: adopt a fix when it corrects 1.0.2.9 classic
+behaviour without changing what a correct peer sees on the air; leave
+experimental-mode features, Windows threading/TCP changes and new host
+features alone until they ship.
 
-| Upstream change | Classic? | Status in SwiftARDOP |
-|---|---|---|
-| 2026-10-10 IRS ConAck: initialise data modes before queuing the ACK | Yes, bug | **Adopted** (see deviations) |
-| 2026-10-18 `MinimalDistanceFrameType` non-matching branches use the winning distances | Yes, bug | **Adopted** |
-| 2026-10-10 First FEC data frame after the automatic ID uses the 600 baud modulator | Yes, bug | Already correct by construction (modulator chosen from the frame type) |
-| 2026-10-26 Retry the latest 200 ms after a false leader | No (`LabCapture.ReliableActive`) | Not applicable |
-| 2026-10-12 Periodic ID must not wait for PTT while holding the receive lock | Windows threading | Not applicable (no locks) |
-| Remaining ~295 | — | **Open: triage before the first release** |
+Triage completed 2026-11-17 against `48f2ae5`.  300 dated changes touch the
+classic files.  240 are inside code gated on experimental features
+(guarded calling, OFDM, LDPC, negotiation, reliable sessions, high
+latitude, compact controls, final CW, scan hold); 16 are in functions that
+do not exist in 1.0.2.9; the other 44, plus 14 whose experimental gate was
+only a weak keyword match, were reviewed by hand:
+
+| Upstream change | Decision |
+|---|---|
+| 2026-10-10 IRS: initialise data modes before queuing the ACK to the caller's ConAck | **Adopted** |
+| 2026-10-18 `MinimalDistanceFrameType` non-matching branches use the winning distances | **Adopted**, and extended to the pending branch, which still has the bug at `48f2ae5` |
+| 2026-10-10 `CorrectPhaseForTuningOffset` ramp tests the count of usable symbols, not the signed sum (negative drift was never ramp-corrected) | **Adopted** |
+| 2026-10-26 Pending: a single disagreeing header copy cannot yield ConRejBusy/ConRejBW (a ConAck misread as BUSY ended a call) | **Adopted** |
+| 2026-10-27 Awaiting the ConAck: data frame types are not frame-type candidates | **Adopted** |
+| 2026-10-30/31 Ending an active session (DISC or OFFLINE) always purges a non-empty outbound queue (LISTEN and other paths left old data to send on the next call) | **Adopted** |
+| 2026-11-02 ABORT in ISS retires a frame that has not started playing; the abort path clears the pending frame | **Adopted** |
+| 2026-10-13 ARQ timeout rechecks expiry before acting (a reply may arrive while waiting for PTT) | **Adopted** |
+| 2026-10-10 First FEC data frame after the automatic ID uses the 600 baud modulator | Already correct by construction |
+| 2026-10-10 16QAM magnitude averaging widened to avoid Int16 overflow | Already correct by construction |
+| 2026-10-22 Goertzel loops without the per-sample final-step branch | Mathematically identical; already this shape |
+| 2026-10-27 `Encode4FSKIDFrame` "NO-GS" when no grid is set | Not adopted: changes on-air bytes (1.0.2.9 sends zeros) |
+| 2026-10-29 Pending ConAck sync near-miss recovery (`RecoverPendingConAckSync`, `AcquireFrameSyncRSB`, sync-hypothesis resets) | Deferred: an acquisition enhancement, not a fix |
+| 2026-11-01 ARQCALL accepts up to 30 attempts | Deferred: new host feature |
+| 2026-11-01 SLOWCPU reports a fixed state | Deferred: policy change |
+| 2026-10-20 Crest-factor reduction on data frames | Deferred: on-air change (see watch items) |
+| Final-CW obligation, reply windows, scan hold, SN reporting, readiness, NEWCHANNEL, periodic-ID continuation, timer/lock ordering, TCP read sizes, Core Audio endpoint lists, statistics | Not applicable (new features, Windows threading or TCP) |
+
+Re-run the triage (`Tools/SwiftARDOPTools/Scripts/upstream_triage.py`: dated comments after
+2026-07-21, enclosing function present at `bc11cb3`, experimental-keyword
+filter, then review) whenever upstream `main` moves.
 
 ## Upstream watch items
 
