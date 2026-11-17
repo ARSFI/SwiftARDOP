@@ -30,6 +30,12 @@ let package = Package(
             name: "ARDOP",
             targets: ["ARDOP"]
         ),
+        // ARDOP_Win's main-window display (waterfall, constellation, levels,
+        // state) as SwiftUI views, for hosts that want the TNC's own monitor.
+        .library(
+            name: "ARDOPMonitorUI",
+            targets: ["ARDOPMonitorUI"]
+        ),
         // Test-only HF channel simulator for the tools; MacWinlink does not link it.
         .library(
             name: "ARDOPChannel",
@@ -58,6 +64,11 @@ let package = Package(
             path: "Sources/ARDOP"
         ),
         .target(
+            name: "ARDOPMonitorUI",
+            dependencies: ["ARDOP"],
+            path: "Sources/ARDOPMonitorUI"
+        ),
+        .target(
             name: "ARDOPChannel",
             path: "Sources/ARDOPChannel"
         ),
@@ -69,6 +80,11 @@ let package = Package(
             dependencies: ["ARDOPCore", "ARDOP", "ARDOPAudio", "ARDOPChannel"],
             path: "Tests/ARDOPCoreTests",
             resources: [.copy("Vectors")]
+        ),
+        .testTarget(
+            name: "ARDOPMonitorUITests",
+            dependencies: ["ARDOPMonitorUI"],
+            path: "Tests/ARDOPMonitorUITests"
         ),
         .testTarget(
             name: "ARDOPProtocolTests",
