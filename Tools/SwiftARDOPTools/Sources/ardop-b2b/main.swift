@@ -10,6 +10,10 @@
 //    ardop-b2b stream <in.wav> [sessionHex]
 //    ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
 //    ardop-b2b control <kind> <args...> <leaderSymbols> <out.wav>
+//    ardop-b2b channel <in.wav> <out.wav> <SNdB> [seed] [offsetHz] [clockPPM] [fading]
+//        Upstream's pink noise (Channel.vb) at SNdB, after an optional
+//        frequency offset, sound-card clock error and Watterson fading
+//        (good, moderate, poor, flutter).
 //    ardop-b2b devices
 //    ardop-b2b session <deviceUID> [bytes] [bandwidth e.g. 500MAX]
 //        Two SwiftARDOP modems in this process on one shared audio device
@@ -29,6 +33,7 @@
 
 import ARDOP
 import ARDOPAudio
+import ARDOPChannel
 import ARDOPProtocol
 import Foundation
 
@@ -45,6 +50,7 @@ enum HarnessError: Error, CustomStringConvertible {
                    ardop-b2b stream <in.wav> [sessionHex]   (streaming receiver; session => connected)
                    ardop-b2b encode <frameTypeHex> <payloadHex> <sessionHex> <leaderSymbols> <out.wav>
                    ardop-b2b control <kind> <args...> <leaderSymbols> <out.wav>
+                   ardop-b2b channel <in.wav> <out.wav> <SNdB> [seed] [offsetHz] [clockPPM] [fading]
                    ardop-b2b devices
                    ardop-b2b session <deviceUID> [bytes] [bandwidth]
                    ardop-b2b peer <deviceUID> <mycall> [target bytes] [bandwidth]
@@ -231,6 +237,20 @@ func run(_ arguments: [String]) throws {
         let silence = [Int32](repeating: 0, count: 6_000)
         try writeWAV(silence + transmission.samples + silence, to: out)
         print(String(format: "wrote type=0x%02X bytes=%@ samples=%d", encoded[0], hexString(encoded), transmission.samples.count))
+
+    case ("channel", 4...8):
+        guard let signalToNoise = Int(arguments[3]) else { throw HarnessError.usage }
+        let fading = arguments.count > 7 ? ARDOPFadingProfile(arguments[7]) : nil
+        if arguments.count > 7, fading == nil { throw HarnessError.usage }
+        let output = ARDOPChannelSimulator.apply(
+            try readWAV(arguments[1]),
+            signalToNoise: signalToNoise,
+            offsetHz: arguments.count > 5 ? Double(arguments[5]) ?? 0 : 0,
+            clockPPM: arguments.count > 6 ? Double(arguments[6]) ?? 0 : 0,
+            fading: fading,
+            seed: arguments.count > 4 ? UInt64(arguments[4]) ?? 1 : 1
+        )
+        try writeWAV(output, to: arguments[2])
 
     case ("devices", 1):
         for device in ARDOPAudioDevices.all() {

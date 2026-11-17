@@ -69,6 +69,7 @@ functions.
 | `HighLatitudePreference.vb`, `Guarded*.vb`, `LaboratoryOptions.vb`, `FrameDigest.vb` | — | — | 2 | Waiting for freeze | — | Research / experimental in c603e1a |
 | `Main.vb`, `TNCSetup.vb`, `Test.vb`, `About.vb`, `AddNoise.vb`, `Display*.vb`, `SessionActivity.vb`, `SignalQuality.vb`, `Logs.vb`, `Settings.vb`, `INIFile.vb`, `ApplicationEvents.vb`, `RuntimeRequirements.vb`, `BusyRecording.vb`, `Channel.vb`, `CMedia.vb` | — | — | — | Not ported | — | Windows UI / app plumbing; MacWinlink owns UI.  `Test.vb`, `AddNoise.vb`, `Channel.vb` may inform test tools |
 | `Radio.vb` | 2608 | — | — | Not ported | — | Rig control is SwiftRigControl's job |
+| `Channel.vb` | 162 at bc11cb3 | ARDOPChannel (test-only product) | 1 | Ported | `bc11cb3` | `ChannelSimulator.swift`: `AddPinkNoiseToFloat`, `GenRMSNoise`, `LPF3000_12000SR` (system `erf` for the Taylor series; seeded SplitMix64 for `Rnd`).  Extensions: frequency offset, sound-card clock error, Watterson fading, and a reference RMS so faded frames keep their mean S:N.  Not in the `ARDOP` product; MacWinlink does not link it. |
 
 Fill in the "—" line counts as each file is opened.
 
@@ -81,7 +82,7 @@ bytes, frame selection, timing or host-visible behaviour.
 |---|---|---|
 | `ARDOPLeaderSearch` | "20 s since the last good frame-type decode" is measured on the 12 kHz sample clock, not the wall clock. | Identical in real time; deterministic in tests. |
 | `ARDOPFrameTypeDecoder` | Non-matching-copy branches compare the two *minimum* distances. | 1.0.2.9 compared against the distance of the last candidate examined (`dblDistance1/2`), a bug upstream fixed on 2026-10-18 ("could prefer a weaker wrong type or reject a strong second copy"). |
-| `ARDOPFSKDemodulator.refine600BaudTiming` | Before a 600 baud frame is demodulated, the data pointer is refined over one symbol period using the tone separation of the first 48 data symbols that carry energy; ties keep the unrefined pointer. | ARDOP_Win's envelope correlator peak is broad (0.3 % across ±8 samples) and the 1500 Hz phase check is ambiguous every 4 samples, so leader framing lands up to ±8 samples off.  Harmless at 50/100 baud; at 600 baud (20-sample symbols) it put ardopcf's own captures at the RS limit and one in two long frames failed.  ardopcf addresses the same weakness with a sliding-DFT tracker and has disabled `Track1Car4FSK600bd`.  Upstream's tracker is kept after the refined start. |
+| `ARDOPFSKDemodulator.refine600BaudTiming` | Before a 600 baud frame is demodulated, the data pointer is refined over one symbol period using the tone separation of the first 48 data symbols that carry energy; ties keep the unrefined pointer. | ARDOP_Win's envelope correlator peak is broad (0.3 % across ±8 samples) and the 1500 Hz phase check is ambiguous every 4 samples, so leader framing lands up to ±8 samples off.  Harmless at 50/100 baud; at 600 baud (20-sample symbols) it put ardopcf's own captures at the RS limit and one in two long frames failed.  ardopcf addresses the same weakness with a sliding-DFT tracker and has disabled `Track1Car4FSK600bd`.  Upstream's tracker is kept after the refined start.  Measured in pink noise (2026-11-17): 4FSK.2000.600 decodes from +8 dB with the refinement, +14 dB (600) and +30 dB (600S) without it; ardopcf needs +20 to +26 dB. |
 | `ARDOPARQEngine` | Upstream's timers, `Thread.Sleep`s and `Now()` are deadlines on the caller's clock; `tick` stands in for the 100 ms MainPoll. | Determinism and testability; behaviour at 100 ms resolution is the same. |
 | `ARDOPARQEngine` | `intRmtLeaderMeasure` (leader detect to frame type) is measured at capture-block granularity. | Upstream measures it on the capture thread at the same granularity. |
 | `ARDOPARQEngine.sendFrame` | A frame sent while another is playing is held and applied when playback ends, instead of blocking the caller as upstream's `SendFrame` does. | No threads to block; same order on the air. |
@@ -116,6 +117,37 @@ bytes, frame selection, timing or host-visible behaviour.
 | `BusyDetect3` | After a bandwidth change the Narrow branch updates `intLastStart/Stop` first, so the Wide average is always smoothed, never re-initialised; `SortSignals2` divides the baseline by one less than its bin count. | Mirrored. |
 
 ARQ against ardopcf: `Tools/SwiftARDOPTools/Scripts/ardopcf_arq.py` runs real-time sessions over a shared BlackHole device in both directions (2026-11-16: 300 bytes at 500MAX and 2000 bytes at 2000MAX, both directions, all bytes intact; SwiftARDOP reached 8PSK.2000 sending and decoded ardopcf's 16QAM.500).
+
+## Weak-signal measurements
+
+`Tools/SwiftARDOPTools/Scripts/ardopcf_channel.py` passes every classic
+frame, transmitted by each modem, through upstream's `Channel.vb` noise
+(`ardop-b2b channel`) and decodes the same noisy WAV with both receivers.
+Threshold = lowest S:N (0–3 kHz, 2 dB steps) at which at least 4 of 5 tries
+decode at that point and every higher one — upstream's own criterion in
+`GetShiftUpThresholds`.  2026-11-17, no offset or fading:
+
+| Frames | SwiftARDOP RX | ardopcf RX |
+|---|---|---|
+| Control frames (ConReq, Ping, ID, ConAck, PingAck, ACK, NAK, BREAK, IDLE, DISC, END, ConRej*) | −8 dB (ConReq500M −6) | −6 to −8 dB |
+| 4FSK.200.50S | −6 / −8 dB | −6 dB |
+| 4FSK.500.100S, 4FSK.500.100 | −4 dB | −4 dB |
+| 4FSK.2000.600S, 4FSK.2000.600 | +8 dB | +20 to +26 dB |
+| 4PSK.200 / 8PSK.200 / 16QAM.200 | −4 / +2 / +2 dB | −4 / +2–4 / +2–4 dB |
+| 4PSK.500 / 8PSK.500 / 16QAM.500 | 0 / +6 / +8 dB | 0 / +8–10 / +8–10 dB |
+| 4PSK.1000 / 8PSK.1000 / 16QAM.1000 | +4 / +10 / +12–14 dB | +4 / +12–14 / +12–18 dB |
+| 4PSK.2000 / 8PSK.2000 / 16QAM.2000 | +6–8 / +14–16 / +16–18 dB | +8 / +16–20 / +16–20 dB |
+
+SwiftARDOP was never worse on ardopcf's transmissions, and worse by one
+step on its own only for 4PSK.200.100S.O (within 5-try resolution).  Its
+transmissions also decode 2–6 dB lower in ardopcf than ardopcf's own for
+8PSK/16QAM (ardopcf's 16QAM.2000 decodes at quality 56 where SwiftARDOP's
+reaches 67 at the same S:N).  A −90 Hz offset and +150 ppm clock error
+cost neither receiver anything.  At +60 Hz, DataACK and DataNAK need −6 dB
+against ardopcf's −8 dB (confirmed with 20 tries; equal on frequency) —
+open item.  Upstream's comment that 16QAM.2000 "decodes OK at 12 dB" was
+measured on white noise; neither receiver reaches it on this channel.
+`ChannelTests` holds decode floors about 2 dB above these thresholds.
 
 ## Classic-path fixes in the experimental tree (triage)
 

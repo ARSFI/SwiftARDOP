@@ -17,7 +17,10 @@ let package = Package(
         // SwiftARDOP can be compared against ardopcf (and ARDOP_Win captures).
         .executableTarget(
             name: "ardop-b2b",
-            dependencies: [.product(name: "ARDOP", package: "SwiftARDOP")],
+            dependencies: [
+                .product(name: "ARDOP", package: "SwiftARDOP"),
+                .product(name: "ARDOPChannel", package: "SwiftARDOP"),
+            ],
             path: "Sources/ardop-b2b"
         ),
     ],

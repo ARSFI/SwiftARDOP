@@ -30,6 +30,11 @@ let package = Package(
             name: "ARDOP",
             targets: ["ARDOP"]
         ),
+        // Test-only HF channel simulator for the tools; MacWinlink does not link it.
+        .library(
+            name: "ARDOPChannel",
+            targets: ["ARDOPChannel"]
+        ),
     ],
     targets: [
         // MARK: - Library targets
@@ -52,18 +57,22 @@ let package = Package(
             dependencies: ["ARDOPCore", "ARDOPProtocol", "ARDOPAudio"],
             path: "Sources/ARDOP"
         ),
+        .target(
+            name: "ARDOPChannel",
+            path: "Sources/ARDOPChannel"
+        ),
 
         // MARK: - Tests
 
         .testTarget(
             name: "ARDOPCoreTests",
-            dependencies: ["ARDOPCore", "ARDOP", "ARDOPAudio"],
+            dependencies: ["ARDOPCore", "ARDOP", "ARDOPAudio", "ARDOPChannel"],
             path: "Tests/ARDOPCoreTests",
             resources: [.copy("Vectors")]
         ),
         .testTarget(
             name: "ARDOPProtocolTests",
-            dependencies: ["ARDOPProtocol", "ARDOP"],
+            dependencies: ["ARDOPProtocol", "ARDOP", "ARDOPChannel"],
             path: "Tests/ARDOPProtocolTests"
         ),
     ],
