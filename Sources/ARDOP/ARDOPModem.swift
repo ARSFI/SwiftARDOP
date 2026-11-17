@@ -29,7 +29,9 @@ public enum ARDOPModemEvent: Sendable, Equatable {
 
 public actor ARDOPModem {
     private var engine: ARDOPARQEngine
-    private var audio: ARDOPModemAudio?
+    private var audio: (any ARDOPAudioPort)?
+    /// A port supplied with `start(audio:)`; `CODEC TRUE` restarts it instead of opening CoreAudio devices.
+    private var injectedAudio: (any ARDOPAudioPort)?
     private var loop: Task<Void, Never>?
     private let clock = ContinuousClock()
     private let origin: ContinuousClock.Instant
@@ -148,8 +150,13 @@ public actor ARDOPModem {
         return devices.first(where: { $0.name.caseInsensitiveCompare(text) == .orderedSame })?.uid
     }
 
-    /// `CODEC TRUE`: opens the configured devices and starts the loop.
+    /// `CODEC TRUE`: opens the configured devices (or restarts a port given
+    /// to `start(audio:)`) and starts the loop.
     public func startAudio() throws {
+        if let injectedAudio {
+            try start(audio: injectedAudio)
+            return
+        }
         guard let capture = Self.resolveDevice(captureDevice) else { throw ARDOPAudioDevices.Error.notFound(captureDevice) }
         guard let playback = Self.resolveDevice(playbackDevice) else { throw ARDOPAudioDevices.Error.notFound(playbackDevice) }
         try start(captureDeviceUID: capture, playbackDeviceUID: playback, driveLevel: pendingDriveLevel)
@@ -158,13 +165,27 @@ public actor ARDOPModem {
     /// Opens the sound devices (by CoreAudio UID), starts the engine and the loop.
     public func start(captureDeviceUID: String, playbackDeviceUID: String, driveLevel: Int = ARDOPAudio.defaultDriveLevel) throws {
         stop()
-        let audio = try ARDOPModemAudio(captureDeviceUID: captureDeviceUID, playbackDeviceUID: playbackDeviceUID)
-        audio.driveLevel = driveLevel
+        injectedAudio = nil
         pendingDriveLevel = driveLevel
-        try audio.start()
-        self.audio = audio
+        let audio = try ARDOPModemAudio(captureDeviceUID: captureDeviceUID, playbackDeviceUID: playbackDeviceUID)
         captureDevice = captureDevice.isEmpty ? captureDeviceUID : captureDevice
         playbackDevice = playbackDevice.isEmpty ? playbackDeviceUID : playbackDevice
+        try run(audio)
+    }
+
+    /// Runs the modem on any audio port — an `ARDOPLoopbackChannel` port for
+    /// tests or in-app simulation, or a host's own audio path.  Later
+    /// `CODEC TRUE` / `CODEC FALSE` restart and stop this port.
+    public func start(audio port: any ARDOPAudioPort) throws {
+        stop()
+        injectedAudio = port
+        try run(port)
+    }
+
+    private func run(_ audio: any ARDOPAudioPort) throws {
+        audio.driveLevel = pendingDriveLevel
+        try audio.start()
+        self.audio = audio
         if engine.state == .offline { handle(engine.start(now: now)) }
         loop = Task { [weak self] in
             while !Task.isCancelled {

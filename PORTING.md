@@ -94,6 +94,7 @@ bytes, frame selection, timing or host-visible behaviour.
 | `ARDOPHostInterface` | Command replies are emitted synchronously; engine events (NEWSTATE, BUFFER, PTT) arrive on the same line stream from the modem's event task, so their order relative to a reply is not fixed. | Upstream sends them from different threads with the same lack of ordering; hosts match replies by keyword. |
 | `ARDOPGoertzel` | Window tables are precomputed for N = 240, 480, 1200. | Upstream rebuilds one cached window on each change of N; no numeric difference. |
 | `ARDOPReceiveFrontEnd.mixedAndFiltered` | One-shot captures are padded with the filter delay plus 0.5 % of their length. | Stand-in for upstream's `SamplesToComplete` allowance in the non-streaming test paths. |
+| `ARDOPAudioPort` | The modem runs on any audio port; `ARDOPModemAudio` (CoreAudio) is the production one and `ARDOPLoopbackChannel` joins modems in memory in real time (tests, host-app simulation).  `CODEC TRUE` restarts an injected port rather than opening devices. | Upstream is bound to DirectSound/WASAPI; no on-air or host-protocol change. |
 | Monitor feed | One `transmittedFrame` label covers an ID frame and its CW (upstream relabels to "FSK CWID:  DE …" while the CW plays); the PingAck transmit label shows quality decoded back from the packed byte (steps of 10); the waterfall's busy colour uses the busy detector's state rather than running `BusyDetect3` a second time as `UpdateWaterfall` does. | Display only; nothing on the air or to the host changes. |
 
 ## Upstream quirks kept as-is
