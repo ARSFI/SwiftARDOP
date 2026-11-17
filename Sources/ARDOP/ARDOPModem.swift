@@ -137,13 +137,17 @@ public actor ARDOPModem {
 
     public var isAudioRunning: Bool { audio != nil }
 
+    /// Sets the devices `startAudio()` opens: a CoreAudio UID or name, or
+    /// empty for the system default at the time audio starts.
     public func setDevices(capture: String? = nil, playback: String? = nil) {
         if let capture { captureDevice = capture }
         if let playback { playbackDevice = playback }
     }
 
-    /// Resolves a UID or name to a device UID.
-    nonisolated static func resolveDevice(_ text: String) -> String? {
+    /// Resolves a UID or name to a device UID; empty means the system's
+    /// current default device (`input` selects which).
+    nonisolated static func resolveDevice(_ text: String, input: Bool) -> String? {
+        if text.isEmpty { return (input ? ARDOPAudioDevices.defaultInput() : ARDOPAudioDevices.defaultOutput())?.uid }
         if let device = ARDOPAudioDevices.device(uid: text) { return device.uid }
         let devices = ARDOPAudioDevices.all()
         if let device = devices.first(where: { $0.uid.caseInsensitiveCompare(text) == .orderedSame }) { return device.uid }
@@ -157,9 +161,13 @@ public actor ARDOPModem {
             try start(audio: injectedAudio)
             return
         }
-        guard let capture = Self.resolveDevice(captureDevice) else { throw ARDOPAudioDevices.Error.notFound(captureDevice) }
-        guard let playback = Self.resolveDevice(playbackDevice) else { throw ARDOPAudioDevices.Error.notFound(playbackDevice) }
+        guard let capture = Self.resolveDevice(captureDevice, input: true) else { throw ARDOPAudioDevices.Error.notFound(captureDevice) }
+        guard let playback = Self.resolveDevice(playbackDevice, input: false) else { throw ARDOPAudioDevices.Error.notFound(playbackDevice) }
+        // Open the resolved devices but keep the configured strings, so an
+        // empty (system default) setting follows the default next time.
+        let configured = (captureDevice, playbackDevice)
         try start(captureDeviceUID: capture, playbackDeviceUID: playback, driveLevel: pendingDriveLevel)
+        (captureDevice, playbackDevice) = configured
     }
 
     /// Opens the sound devices (by CoreAudio UID), starts the engine and the loop.

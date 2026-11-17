@@ -53,6 +53,20 @@ public enum ARDOPAudioDevices {
         all().first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
     }
 
+    /// The system's current default input device.
+    public static func defaultInput() -> ARDOPAudioDevice? { systemDefault(kAudioHardwarePropertyDefaultInputDevice) }
+
+    /// The system's current default output device.
+    public static func defaultOutput() -> ARDOPAudioDevice? { systemDefault(kAudioHardwarePropertyDefaultOutputDevice) }
+
+    static func systemDefault(_ selector: AudioObjectPropertySelector) -> ARDOPAudioDevice? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr, id != 0 else { return nil }
+        return device(for: id)
+    }
+
     static func device(for id: AudioDeviceID) -> ARDOPAudioDevice? {
         guard let uid = stringProperty(id, kAudioDevicePropertyDeviceUID),
               let name = stringProperty(id, kAudioObjectPropertyName) else { return nil }

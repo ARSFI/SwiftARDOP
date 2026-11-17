@@ -108,6 +108,17 @@ struct AudioTests {
         }
     }
 
+    @Test("System default devices are listed devices with the right direction")
+    func defaultDevices() {
+        // A Mac always has some default device; CI may not, so only check what exists.
+        if let input = ARDOPAudioDevices.defaultInput() {
+            #expect(input.hasInput)
+            #expect(ARDOPAudioDevices.all().contains(input))
+        }
+        if let output = ARDOPAudioDevices.defaultOutput() {
+            #expect(output.hasOutput)
+        }
+    }
 }
 
 private extension Array where Element == Int {
