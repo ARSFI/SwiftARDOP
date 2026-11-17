@@ -29,7 +29,7 @@ public struct ARDOPHostData: Sendable, Equatable {
 }
 
 public actor ARDOPHostInterface {
-    public let modem: ARDOPModem
+    public nonisolated let modem: ARDOPModem
     /// Replies to commands and asynchronous events (NEWSTATE, BUFFER, PTT, …), in order.
     public nonisolated let lines: AsyncStream<String>
     /// Data the TNC passes to the host (ARQ, FEC, ERR, IDF).
