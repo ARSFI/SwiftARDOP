@@ -116,7 +116,7 @@ enum ARDOPTransmitLabel {
             return "DataNAK_Q\(38 + 2 * Int(frameType & 0x1F))"
         case 0xE0 ... 0xFF:
             return "DataACK_Q\(38 + 2 * Int(frameType & 0x1F))"
-        case 0x31 ... 0x38, 0x3E where encoded.count >= 14:
+        case 0x31 ... 0x38 where encoded.count >= 14, 0x3E where encoded.count >= 14:
             return name + "_" + ARDOPCallsign.decompress(Array(encoded[2 ..< 8])) + ">" + ARDOPCallsign.decompress(Array(encoded[8 ..< 14]))
         case 0x30 where encoded.count >= 14:
             return name + "_" + ARDOPCallsign.decompress(Array(encoded[2 ..< 8])) + " [" + ARDOPCallsign.decompressGridSquare(Array(encoded[8 ..< 14])) + "]"

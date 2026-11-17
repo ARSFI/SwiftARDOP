@@ -33,6 +33,27 @@ the frame length plus 0.5 % before decoding.
 
 FEC frames use session ID `3F`.  ARDOP's default 240 ms leader is 12 symbols.
 
+## `ardop-monitor`
+
+A one-station SwiftUI harness: pick capture and playback devices, set the
+callsign and ARQ bandwidth, Start, then ARQCALL / PING / Send ID / Two-tone.
+The window is `ARDOPMonitorView` (ARDOP_Win's waterfall or spectrum,
+constellation, receive level, state, frame and status labels; right-click
+the waterfall for Waterfall / Spectrum / Disable), with the host-command
+log below.  Every action is an `ARDOPHostInterface` command line.  There is
+no rig control: use BlackHole against ardopcf, or a radio keyed by VOX.
+
+```bash
+swift run ardop-monitor
+```
+
+## Weak-signal comparison against ardopcf
+
+`Scripts/ardopcf_channel.py` sends each classic frame from each modem
+through `ardop-b2b channel` (ARDOP_Win's Channel.vb noise, plus optional
+`--offset`, `--ppm`, `--fading good|moderate|poor|flutter`) and decodes the
+same WAVs with both receivers; see PORTING.md, "Weak-signal measurements".
+
 ## Back-to-back test against ardopcf
 
 `Scripts/ardopcf_backtoback.py` checks classic 4FSK interoperability in both
