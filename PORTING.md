@@ -143,11 +143,22 @@ step on its own only for 4PSK.200.100S.O (within 5-try resolution).  Its
 transmissions also decode 2–6 dB lower in ardopcf than ardopcf's own for
 8PSK/16QAM (ardopcf's 16QAM.2000 decodes at quality 56 where SwiftARDOP's
 reaches 67 at the same S:N).  A −90 Hz offset and +150 ppm clock error
-cost neither receiver anything.  At +60 Hz, DataACK and DataNAK need −6 dB
-against ardopcf's −8 dB (confirmed with 20 tries; equal on frequency) —
-open item.  Upstream's comment that 16QAM.2000 "decodes OK at 12 dB" was
+cost neither receiver anything.  An apparent 2 dB ACK/NAK deficit at +60 Hz
+was the 4-of-5 criterion sampling a point where both receivers sit near
+80 %: over 100 seeds DataNAK decodes 81/100 in both at −8 dB (+60 Hz),
+and at −10 dB SwiftARDOP leads 37–30 (+60 Hz) and 43–26 (−60 Hz).  Upstream's comment that 16QAM.2000 "decodes OK at 12 dB" was
 measured on white noise; neither receiver reaches it on this channel.
 `ChannelTests` holds decode floors about 2 dB above these thresholds.
+
+With Watterson fading (SwiftARDOP transmissions, 5 tries, 2026-11-17) the
+receivers agree within one 2 dB step either way: moderate (1 ms, 0.5 Hz)
+4FSK.200.50S 0 vs +4 dB, DataACK −2 vs +2 dB, 4PSK.2000 +14 dB both,
+16QAM.200 +18 vs +16 dB; poor (2 ms, 1 Hz) 8PSK.1000 +20 vs +24 dB,
+4PSK.200 +10 vs +8 dB, ACK/NAK +8 dB both.  600 baud fails under any
+multipath (1 ms is 60 % of a symbol; upstream offers it for FM only), and
+under flutter (10 Hz spread) neither receiver decodes anything even
+without noise — a classic-ARDOP limit that upstream's experimental
+high-latitude work addresses.
 
 ## Classic-path fixes in the experimental tree (triage)
 
