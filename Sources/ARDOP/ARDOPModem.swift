@@ -6,12 +6,13 @@
 //  50 ms loop feeds captured audio to the engine, reports playback
 //  completion, runs the engine's timers, and turns its transmit actions
 //  into audio at the configured drive level.  Host events, received data
-//  and PTT changes are published on `events`.
+//  and PTT changes are published on `events`; what ARDOP_Win's main window
+//  would show is published on `monitorEvents()` streams.
 //
 //  Upstream equivalent: Main.vb's capture handler and 100 ms MainPoll
 //  (ARDOP_Win 1.0.2.9), with PTT keyed before playback and released when
-//  playback completes, as `KeyPTT` is there.  The full host-command surface
-//  MacWinlink uses arrives with plan step 8.
+//  playback completes, as `KeyPTT` is there.  Host commands go through
+//  `ARDOPHostInterface`.
 //
 
 import ARDOPAudio
@@ -36,6 +37,42 @@ public actor ARDOPModem {
 
     /// Host events, received data and PTT changes, in order.
     public nonisolated let events: AsyncStream<ARDOPModemEvent>
+
+    // MARK: Monitor
+
+    private var monitors: [UUID: AsyncStream<ARDOPMonitorEvent>.Continuation] = [:]
+    private var analyzer = ARDOPMonitorAnalyzer()
+
+    /// What ARDOP_Win's main window shows (state, offset, frame labels,
+    /// quality and constellation, status item, spectrum, receive level).
+    /// Each call returns a new stream; the modem computes the audio-side
+    /// values only while at least one stream is open.  The current state
+    /// is delivered first.
+    public func monitorEvents() -> AsyncStream<ARDOPMonitorEvent> {
+        let (stream, continuation) = AsyncStream.makeStream(of: ARDOPMonitorEvent.self, bufferingPolicy: .bufferingNewest(256))
+        let id = UUID()
+        monitors[id] = continuation
+        engine.monitorEnabled = true
+        continuation.yield(.state(engine.state))
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeMonitor(id) }
+        }
+        return stream
+    }
+
+    private func removeMonitor(_ id: UUID) {
+        monitors[id] = nil
+        if monitors.isEmpty {
+            engine.monitorEnabled = false
+            analyzer = ARDOPMonitorAnalyzer()
+        }
+    }
+
+    public var hasMonitors: Bool { !monitors.isEmpty }
+
+    private func publish(_ event: ARDOPMonitorEvent) {
+        for continuation in monitors.values { continuation.yield(event) }
+    }
 
     /// Diagnostic tap: every block of 12 kHz capture, including audio heard
     /// while transmitting (which the engine discards).
@@ -185,6 +222,13 @@ public actor ARDOPModem {
         let captured = audio.readCaptured()
         if !captured.isEmpty {
             captureTap?(captured)
+            if !monitors.isEmpty {
+                let settings = engine.settings
+                for event in analyzer.process(captured, playing: audio.isPlaying, bandwidthHz: settings.arqBandwidth.hertz,
+                                              tuningRange: settings.tuningRange, tuningLines: engine.spectrumTuningLines) {
+                    publish(event)
+                }
+            }
             handle(engine.receive(captured, now: now))
         }
         if audio.playbackCompleted() {
@@ -209,6 +253,8 @@ public actor ARDOPModem {
                 continuation.yield(.host(event))
             case .data(let tag, let bytes):
                 continuation.yield(.data(tag, bytes))
+            case .monitor(let event):
+                publish(event)
             }
         }
     }

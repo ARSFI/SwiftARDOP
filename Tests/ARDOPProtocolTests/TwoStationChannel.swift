@@ -18,6 +18,7 @@ struct SimulatedStation {
     var hostEvents: [ARDOPHostEvent] = []
     var received: [(ARDOPDataTag, [UInt8])] = []
     var transmitted: [UInt8] = []          // frame types, in order
+    var monitorEvents: [ARDOPMonitorEvent] = []
     var playbackStartedThisBlock = false
 
     init(callsign: String, bandwidth: ARDOPARQBandwidth = .init(hertz: 500, mode: .maximum), seed: UInt64) {
@@ -41,6 +42,8 @@ struct SimulatedStation {
                 hostEvents.append(event)
             case .data(let tag, let bytes):
                 received.append((tag, bytes))
+            case .monitor(let event):
+                monitorEvents.append(event)
             }
         }
     }

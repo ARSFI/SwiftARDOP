@@ -83,6 +83,12 @@ public struct ARDOPFrameReceiver: Sendable {
     private var memory = ARDOPDataFrameMemory()
     private var frameType: UInt8 = 0
     private var frameTypeTones: [Int32] = []
+    private var phaseConstellation: ARDOPConstellation?
+
+    /// The symbols behind the last completed frame's quality figure, for
+    /// the monitor's constellation plot (upstream `Update4FSKConstellation`
+    /// and `UpdatePhaseConstellation`).  Set with each decoded or failed frame.
+    public private(set) var lastConstellation: ARDOPConstellation?
     private var samplesToComplete = 0
     private var leaderReceivedMs = 1_000
     private var sampleClock = 0
@@ -154,7 +160,20 @@ public struct ARDOPFrameReceiver: Sendable {
         if state == .acquireFrame {
             mixNewSamples()
             if mixed.count - mixedReadPointer >= samplesToComplete + 240 {
+                demodulator.lastToneMagnitudes = []
+                phaseConstellation = nil
                 events.append(decodeCurrentFrame(context: context))
+                if let phaseConstellation {
+                    lastConstellation = phaseConstellation
+                } else if !demodulator.lastToneMagnitudes.isEmpty {
+                    lastConstellation = .fsk4(toneMagnitudes: demodulator.lastToneMagnitudes)
+                } else if ARDOPFrameCatalog.isShortControlFrame(frameType), !frameTypeTones.isEmpty {
+                    // ACK/NAK and short control frames: the frame-type symbols (upstream Acquire4FSKFrameType).
+                    lastConstellation = .fsk4(toneMagnitudes: frameTypeTones)
+                } else {
+                    // Demodulation failed before producing symbols; upstream draws nothing.
+                    lastConstellation = nil
+                }
                 returnToLeaderSearch()
             }
         }
@@ -274,6 +293,7 @@ public struct ARDOPFrameReceiver: Sendable {
                 carriers.append(carrier)
             }
             let quality = ARDOPPSKQuality.measure(phases: carriers.flatMap(\.phases), magnitudes: carriers.flatMap(\.magnitudes), modulation: descriptor.modulation)
+            phaseConstellation = .phase(phases: carriers.flatMap(\.phases), magnitudes: carriers.flatMap(\.magnitudes), modulation: descriptor.modulation)
             if let payload = memory.decodePSK(frameType: frameType, descriptor: descriptor, carriers: carriers) {
                 return .frameDecoded(frameType: frameType, payload: payload, quality: quality)
             }

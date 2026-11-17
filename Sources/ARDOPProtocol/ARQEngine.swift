@@ -93,6 +93,8 @@ public enum ARDOPEngineAction: Sendable, Equatable {
     case transmit(ARDOPOutgoingFrame)
     case host(ARDOPHostEvent)
     case data(ARDOPDataTag, [UInt8])
+    /// What ARDOP_Win's main window would show (emitted only while `monitorEnabled`).
+    case monitor(ARDOPMonitorEvent)
 }
 
 /// Busy-detector history the engine consults before accepting a call
@@ -165,6 +167,8 @@ public struct ARDOPARQEngine: Sendable {
     private var lastBusyStatusReport: TimeInterval = -3_600
     public private(set) var state: ARDOPProtocolState = .offline
     public var listen = true
+    /// Emit `.monitor` actions (a UI is watching).
+    public var monitorEnabled = false
     public var monitor = true
 
     var receiver = ARDOPFrameReceiver()
@@ -306,6 +310,7 @@ public struct ARDOPARQEngine: Sendable {
                 framePending = false
                 mustPlayPending = false
                 actions.append(.transmit(frame))
+                monitor(.transmittedFrame(ARDOPTransmitLabel.label(for: frame)))
             }
         }
         return drain()
@@ -316,6 +321,9 @@ public struct ARDOPARQEngine: Sendable {
     public mutating func playbackFinished(now: TimeInterval) -> [ARDOPEngineAction] {
         isPlaying = false
         pttRelease = now
+        // Upstream clears both frame labels when playback completes.
+        monitor(.transmittedFrame(nil))
+        monitor(.receivedFrame(nil))
         if nextFrame(now: now) {
             if state == .irsToISS { frameRepeatIntervalMs = 1_000 + Int(randomUnit() * 1_000) }
             nextPlay = now + Double(frameRepeatIntervalMs) / 1_000
@@ -405,6 +413,7 @@ public struct ARDOPARQEngine: Sendable {
         repeatCount = 1
         pingRepeats = repeats
         pingRepeating = true
+        monitor(.activity("Pinging " + target.uppercased().trimmingCharacters(in: .whitespaces)))
         return drain()
     }
 
@@ -477,6 +486,7 @@ public struct ARDOPARQEngine: Sendable {
     }
 
     private mutating func handle(_ event: ARDOPFrameReceiver.Event, now: TimeInterval) {
+        if monitorEnabled { monitorReceiverEvent(event) }
         switch event {
         case .leaderDetected:
             lastLeaderDetect = now
@@ -1061,6 +1071,7 @@ public struct ARDOPARQEngine: Sendable {
         initializeConnection(now: now)
         remoteLeaderMeasureMs = 0
         connection.remoteCallsign = target
+        monitor(.activity("Calling " + target))
         connection.localCallsign = myCallsign.uppercased().trimmingCharacters(in: .whitespaces)
         finalIDCallsign = connection.localCallsign
         guard let encoded = try? ARDOPControlFrameEncoder.connectRequest(from: myCallsign, to: target, bandwidth: settings.arqBandwidth) else { return }
@@ -1321,6 +1332,7 @@ public struct ARDOPARQEngine: Sendable {
             }
             pingRepeats = 0
             pingRepeating = false
+            monitor(.activity(nil))
             return false
         }
         if state == .disc {
@@ -1379,6 +1391,7 @@ public struct ARDOPARQEngine: Sendable {
                 fecFramesSent = 0
                 pingRepeats = 0
                 pingRepeating = false
+                monitor(.activity(nil))
                 return false
             }
             fecFramesSent += 1
@@ -1593,6 +1606,7 @@ public struct ARDOPARQEngine: Sendable {
         guard state == .disc else { return }
         if busyDetector.threshold == 0 {
             if now - lastBusyStatusReport > 10 {
+                monitor(.activity("Busy Det Disabled"))
                 host(.busy(false))
                 lastBusyStatusReport = now
             }
@@ -1607,6 +1621,67 @@ public struct ARDOPARQEngine: Sendable {
 
     private mutating func host(_ event: ARDOPHostEvent) {
         actions.append(.host(event))
+        switch event {
+        case .newState(let newState):
+            monitor(.state(newState))
+            // Upstream sends "FALSE" to the status item on entering DISC, hiding it.
+            if newState == .disc { monitor(.activity(nil)) }
+        case .connected(let remoteCallsign, _):
+            monitor(.activity("Connected " + remoteCallsign))
+        case .busy(let busy):
+            monitor(.busy(busy))
+        default:
+            break
+        }
+    }
+
+    // MARK: Monitor (upstream queTNCStatus)
+
+    private mutating func monitor(_ event: ARDOPMonitorEvent) {
+        if monitorEnabled { actions.append(.monitor(event)) }
+    }
+
+    /// `lblOffset`, `lblRcvFrame`, `lblQuality` and the constellation, from
+    /// the receiver's events as ProcessNewSamples and DecodeFrame set them.
+    private mutating func monitorReceiverEvent(_ event: ARDOPFrameReceiver.Event) {
+        let completed: (frameType: UInt8, decoded: Bool)
+        switch event {
+        case .leaderDetected(let offsetHz, let signalToNoise):
+            monitor(.leader(offsetHz: offsetHz, signalToNoise: signalToNoise))
+            return
+        case .frameTypeAcquired(let frameType, _):
+            if !ARDOPFrameCatalog.isShortControlFrame(frameType), let name = ARDOPFrameCatalog.name(for: frameType) {
+                monitor(.receivedFrame(ARDOPMonitorFrame(name: name, phase: .receiving)))
+            }
+            return
+        case .frameTypeRejected:
+            monitor(.receivedFrame(nil))
+            return
+        case .frameDecoded(let frameType, _, _): completed = (frameType, true)
+        case .frameFailed(let frameType, _), .frameUnsupported(let frameType): completed = (frameType, false)
+        case .connectRequest(let bandwidth, _, _, _, _): completed = (bandwidth.frameType, true)
+        case .ping: completed = (0x3E, true)
+        case .identification: completed = (0x30, true)
+        case .connectAcknowledgement(let frameType, _, _): completed = (frameType, true)
+        case .pingAcknowledgement: completed = (0x3D, true)
+        }
+        // Upstream plots the constellation (and sets lblQuality) while
+        // demodulating, before DecodeFrame posts the frame label.
+        if let constellation = receiver.lastConstellation {
+            monitor(.quality(Self.constellationQuality(constellation), constellation: constellation))
+        }
+        let name = (ARDOPFrameCatalog.name(for: completed.frameType) ?? "") + (completed.decoded ? ARDOPTransmitLabel.receivedTag(for: event) : "")
+        monitor(.receivedFrame(ARDOPMonitorFrame(name: name, phase: completed.decoded ? .decoded : .failed)))
+    }
+
+    /// The figure upstream's plot routines compute from the symbols.
+    static func constellationQuality(_ constellation: ARDOPConstellation) -> Int {
+        switch constellation {
+        case .fsk4(let tones):
+            return ARDOP4FSKQuality.measure(tones) ?? 0
+        case .phase(let phases, let magnitudes, let modulation):
+            return ARDOPPSKQuality.measure(phases: phases, magnitudes: magnitudes, modulation: modulation)
+        }
     }
 
     private mutating func drain() -> [ARDOPEngineAction] {

@@ -20,6 +20,10 @@ import Foundation
 /// arrays in upstream do, so one instance should live for the life of the
 /// receiver.
 public struct ARDOPFSKDemodulator: Sendable {
+    /// Tone magnitudes of the last frame demodulated (for the monitor's
+    /// constellation, upstream `Update4FSKConstellation`).
+    public internal(set) var lastToneMagnitudes: [Int32] = []
+
     public struct Output: Sendable, Equatable {
         /// Demodulated bytes, four symbols per byte, most significant first.
         public let data: [UInt8]
@@ -87,6 +91,7 @@ public struct ARDOPFSKDemodulator: Sendable {
                 pointer += samplesPerSymbol
             }
         }
+        lastToneMagnitudes = toneMagnitudes
         return Output(data: data, toneMagnitudes: toneMagnitudes)
     }
 
@@ -136,6 +141,7 @@ public struct ARDOPFSKDemodulator: Sendable {
                 pointer += samplesPerSymbol
             }
         }
+        lastToneMagnitudes = toneMagnitudes
         return Output(data: data, toneMagnitudes: toneMagnitudes)
     }
 
