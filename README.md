@@ -7,3 +7,8 @@ ARDOP_Win.  Library product: `ARDOP`.
 - Working guidelines: [`CLAUDE.md`](CLAUDE.md)
 
 Requires macOS 15+ and Swift 6.2+.
+
+## Licence
+
+MIT ([LICENSE](LICENSE)). Third-party material keeps its own terms:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
