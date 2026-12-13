@@ -10,5 +10,9 @@ Requires macOS 15+ and Swift 6.2+.
 
 ## Licence
 
-MIT ([LICENSE](LICENSE)). Third-party material keeps its own terms:
+[PolyForm Noncommercial 1.0.0](LICENSE): free for noncommercial use, including amateur radio. Commercial use needs
+ARSFI's permission. Versions
+published earlier under the MIT licence remain available under it.
+
+Third-party material keeps its own terms:
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

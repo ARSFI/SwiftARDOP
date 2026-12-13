@@ -1,12 +1,13 @@
 # Third-party notices
 
-The ARDOP code in this repository is under the MIT licence (`LICENSE`).
+The ARDOP code in this repository is under the PolyForm Noncommercial License 1.0.0
+(`LICENSE`).
 That licence covers the code written by its copyright holders, not the
 third-party material below, which keeps its own terms.
 
 | Material | Used by | Licence |
 |---|---|---|
-| ARDOP_Win (ARSFI/ARDOP), ported to Swift | the library | MIT (`LICENSE`), released by ARSFI |
+| ARDOP_Win (ARSFI/ARDOP), ported to Swift | the library | PolyForm Noncommercial 1.0.0 (`LICENSE`), released by ARSFI |
 | Reed-Solomon coder (Simon Rockliff, 1989/1991) | `Sources/ARDOPCore/ReedSolomon.swift` | Rockliff permission notice (below) |
 | ardopcf test captures (`Tests/ARDOPCoreTests/Vectors/ardopcf`) | tests only | MIT (below) |
 
